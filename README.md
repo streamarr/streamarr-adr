@@ -8,7 +8,18 @@ This repository is the canonical home for architecture decisions and diagrams sh
 
 Architecture Decision Records live in [`adr/`](adr/). Start new decisions from [`adr/template.adoc`](adr/template.adoc) and assign the next available repository-wide number.
 
-Diagrams belong beside the decisions they explain. Commit both the editable source and a rendered image when both are available.
+Diagrams belong beside the decisions they explain. An ADR has at most two diagrams. Commit each diagram's `.excalidraw` source and its rendered `.png` in `adr/diagrams/`, under the same base name.
+
+[AGENTS.md](AGENTS.md) sets the rules for writing and changing an ADR. Agents and people follow the same rules.
+
+## Checks
+
+Install the pinned lint tools once with `npm ci`. CI runs the same checks on every pull request.
+
+- `node --test` runs the lint's tests.
+- `node scripts/lint-adrs.mjs` checks every ADR. `--help` lists the rules.
+
+An ADR has at most 1,000 words, counted as a reader sees them in the rendered ADR. [AGENTS.md](AGENTS.md) explains the skip list for ADRs not yet rewritten.
 
 ## Working Proposals
 
@@ -73,10 +84,10 @@ None at present.
 - [ADR 0055: A Viewer's Audio Delay Is a Playback Session Parameter, and the Server Shifts the Audio Renditions by It](adr/0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc)
 - [ADR 0056: A Media Title's Profile-Dependent Fields Move under `selectedProfileState`, Which Is Null without a Selected Profile](adr/0056-a-media-titles-profile-dependent-fields-move-under-selected-profile-state.adoc)
 - [ADR 0057: The Worker Runs FFmpeg Built from Streamarr's Fork of the Pinned Build](adr/0057-the-worker-runs-ffmpeg-built-from-streamarrs-fork-of-the-pinned-build.adoc)
+- [ADR 0058: HEVC Main Encodes Normalize Implied Main 10 Compatibility](adr/0058-hevc-main-encodes-normalize-implied-main-10-compatibility.adoc)
 - [ADR 0059: Releases Stay Draft Until Their Notes Are Curated](adr/0059-releases-stay-draft-until-their-notes-are-curated.adoc)
 - [ADR 0062: A Worker Sends Each Probe Report in a Call of Its Own, and the Worker Session Carries Only Commands and Events](adr/0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc)
 - [ADR 0063: A Notification Keeps What Its Recipient Was Told, as a Request or as News, and the Domain That Publishes an Event Decides Who Gets a Notification and What Is Dismissed](adr/0063-notifications-are-stored-per-recipient-as-requests-or-news.adoc)
-
 - [ADR 0064: Copied Audio Ends Playback at Its Last Media Segment](adr/0064-copied-audio-ends-playback-at-its-last-segment.adoc)
 
 ## Domain language

@@ -4,401 +4,109 @@
 
 Accepted
 
-NOTE: This text replaces the first proposal of ADR 0027, "Library Scan and Refresh Are Claimed Atomically in the Database and Run on a Single Instance", which Streamarr never built or accepted.
-The ADR keeps its number, and its file name follows the new decision.
-
-An amendment for https://github.com/streamarr/streamarr-server/issues/478[streamarr/streamarr-server#478] renames the mutations that start and stop a scan or a refresh.
-`startLibraryScan` and `startLibraryRefresh` start an operation, and `stopLibraryScan` and `stopLibraryRefresh` stop a running scan or refresh.
-The amendment also makes an operation wait on the primary artwork requests that carry the operation's id, so a scan and a refresh that keeps existing artwork can finish after a restart.
-An operation that takes over a request also sets the operation's id on the request's results that no retry will replace.
-
-A second amendment moves the letter index out of the finishing steps.
-The transaction that adds, removes or renames a movie or series now changes the library's letter index.
-A client therefore sees the letter index grow while a scan runs.
-
-A third amendment, for https://github.com/streamarr/streamarr-server/pull/745[streamarr/streamarr-server#745], makes a refresh start with the library folder check that a scan runs (<<library-folder-check>>).
-A refresh whose check fails ends as a scan whose check fails does, so a finished refresh never marks `HEALTHY` a library whose folder fails the check.
-
-A fourth amendment, for https://github.com/streamarr/streamarr-server/pull/929[streamarr/streamarr-server#929], bounds a server shutdown at about 10 s (<<server-shutdown>>).
-After a few seconds, the server interrupts the scheduled tasks that still run.
-The next server start runs those scheduled tasks again at once and counts no failure for them.
-
 == Context
 
-link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] fixes the contract of `startLibraryScan` and `startLibraryRefresh`: each returns the `Library` node, accepted is not completed, and a client observes `Library.status` afterwards.
-ADR 0026 leaves the execution protocol to this ADR.
+link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] fixes the contract of the mutations that start library work and leaves the execution protocol to this ADR.
 
-Library work runs in memory today:
+Library work used to run on bare virtual threads, and in-memory sets decided whether a library was busy.
+At startup, a crash-recovery service marked every busy library `UNHEALTHY`.
+A restart therefore discarded the work and reported a failure that nobody caused.
 
-* A scan or a refresh starts on a bare virtual thread, in-memory sets and a per-library mutex decide whether a library is busy, and only a log line reports a failure.
-* At startup and at shutdown, a crash-recovery service marks every library left `SCANNING` or `REFRESHING` as `UNHEALTHY`, so a restart discards the work and reports a failure that nobody caused.
+https://github.com/streamarr/streamarr-server/issues/418[streamarr/streamarr-server#418] keeps a scan busy until every required result is recorded, so a first scan can run for hours.
+link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] adds a third kind of library operation, the removal of items with missing files.
+ADR 0038 also needs every kind to stop on request and scans to run on a schedule.
 
-https://github.com/streamarr/streamarr-server/issues/418[#418] keeps a scan `SCANNING` until every required result is recorded, so a first scan of a large library runs for hours.
-link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] adds a third kind of library operation, removal of items with missing files, and needs every kind to stop on request and scans to run on a schedule.
-
-Probes already run as durable db-scheduler work, and link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] persists their results; https://github.com/streamarr/streamarr-server/issues/412[#412] moves artwork to db-scheduler as well.
-db-scheduler has no notion of a job that owns several scheduled tasks, cannot report when a group of them has finished, and keeps no history of attempts.
+Probes and artwork steps already run as durable db-scheduler work.
+db-scheduler cannot group scheduled tasks under one job or report when a group has finished.
 A job that spans many tasks therefore belongs to Streamarr.
 
 == Decision
 
 A library operation is a durable job that Streamarr owns.
-The mutation that requests a library operation stores the operation in the mutation's transaction.
-Storing the operation marks the library busy, and one scheduled task runs the operation.
-A restart runs the operation again from the start, and its tasks run in memory.
-A stop admits no new tasks, lets running tasks finish, and leaves the library usable.
+`CONTEXT.md` defines job, task, step, attempt, item result, execution, finishing step and stop.
 
-=== Vocabulary
+image::diagrams/0027-library-operation-lifecycle.png[The lifecycle of one library operation, from the start mutation's transaction through executions to the transaction that ends the operation]
 
-Library processing is described as Job -> Task -> Step -> Attempt.
-This combines the conventional decomposition of jobs into tasks with Spring Batch's distinction between a processing step and an execution of that step.
-Spring Batch separates a job's definition, one logical run identified by its parameters, and one execution of that run; a library operation run again after a restart is another execution of the same logical run, and Streamarr does not record executions separately.
-In Streamarr, tasks group work for a file, title or library item.
-
-Job:: A requested operation with an overall completion criterion.
-A library operation is one kind of job; a transcode job is another, and it has attempts directly, with no tasks or steps.
-Library operation:: The job that scans a library, refreshes it, or removes its items with missing files.
-Streamarr stores each library operation as a durable row and deletes the row when the operation ends.
-Task:: A distinct portion of a job's work, grouped around one subject: a file in a scan, a title in a refresh, a library item in a removal.
-A task is defined by its work, not by the thread that runs it, and it requires one or more steps.
-Step:: A logical operation that can be executed and retried independently, such as identify, fetch poster, fetch backdrop, probe, or fetch person or company artwork.
-A step keyed by its subject, such as a probe today and artwork after https://github.com/streamarr/streamarr-server/issues/412[#412], can be required by several tasks and jobs; they require it without owning it, and stopping a job never cancels it.
-Attempt:: One execution of a retryable unit of work: a step in library processing, and the transcode job itself in transcoding.
-Item result:: The latest recorded outcome of a step for a subject (https://github.com/streamarr/streamarr-server/issues/417[#417]).
-An item result that counts for a library operation carries the operation's id.
-It is not an attempt history: an attempt that crashes records nothing.
-Skipped file:: A file-system entry that a scan's walk skips, stored for the library with a typed reason, such as a soft link (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc#decision-no-soft-links[ADR 0045]).
-A skipped file carries the id of the operation whose walk stored it.
-It is not an item result: it never becomes a media file and has no step.
-Scheduled task:: A persisted db-scheduler task instance, as distinct from its registered task definition: the one that runs each library operation, or a step that must survive a restart.
-Streamarr uses the term only at the scheduling boundary.
-
-Streamarr aims to retry each step independently.
-It already retries the probe and identify steps independently.
-https://github.com/streamarr/streamarr-server/issues/412[#412] will allow Streamarr to retry artwork steps independently.
-Streamarr does not use the terms "operation item" or "subtask".
-A group of items processed together is a batch, never a page, and library operations have no batches: admission is per task (link:0041-scans-and-refreshes-admit-tasks-through-an-adaptive-limit.adoc[ADR 0041]).
-
-=== Storing an operation
-
+*Storing.*
 A library has at most one library operation.
-`Library.status` shows the running kind, `SCANNING`, `REFRESHING` or `REMOVING_ITEMS_WITH_MISSING_FILES`, and shows `STOPPING` after a ServerAdmin stops it; `HEALTHY` and `UNHEALTHY` mean that no operation runs.
-A ServerAdmin starts a scan with `startLibraryScan` and a refresh with `startLibraryRefresh`.
-ADR 0038 adds `removeItemsWithMissingFiles`.
-The mutation that requests an operation stores the operation, marks the library busy and schedules the operation's scheduled task in one transaction.
-The transaction reads and writes the library's row atomically, so concurrent requests for one library store at most one operation.
+The mutation that requests an operation stores the operation, marks the library busy and schedules one scheduled task, all in one transaction.
 An operation therefore never exists without its scheduled task.
-A failed transaction stores nothing and returns ADR 0026's top-level `UNAVAILABLE` error with the code `LIBRARY_OPERATION_NOT_STARTED`.
-
-* A library that does not exist returns `LibraryNotFoundError`.
-* For an idle library, the mutation stores the operation, and the payload returns the library in its busy status.
-* A busy library refuses every request for library work with `LibraryBusyError`, which carries the current status and a message that names the running kind, such as "A library scan is already in progress."
-
-The refusal covers an identical request and a stronger one, such as a refresh that replaces artwork while a refresh that keeps artwork runs.
-An identical request succeeds only when the server itself runs the operation again after a restart, which users never trigger.
+A busy library refuses every request for library work with `LibraryBusyError`, even an identical or a stronger request.
 Streamarr never queues library work.
-This ADR amends ADR 0026: a busy library rejects even an identical request with `LibraryBusyError`.
-Streamarr retires `LIBRARY_WORK_NOT_SCHEDULED` because one transaction stores the operation and schedules the operation's scheduled task.
-The rules below replace ADR 0026's earlier rules for compensating when work cannot start and for running on a single server.
 
-`addLibrary` stores the library's first scan in the transaction that adds the library and returns the library `SCANNING`.
-`removeLibrary` returns `LibraryBusyError` while an operation runs.
-Each mutation that starts or stops an operation, or changes the scan schedule, has its own typed intent and Cedar action, which the service layer checks through the authorization service (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
-
-=== Running an operation
-
-The mutation's transaction schedules the operation's one-time scheduled task on a scheduler dedicated to library operations.
-An operation's execution waits for probes and artwork, so it never runs on, or holds, the scheduler threads that run them.
-Every execution walks the library from the start and skips completed work by the normal rules: a scan skips a matched file whose stored facts are current, and a refresh skips a title whose item result for fetching metadata carries the operation's id.
+*Running.*
+A scheduler dedicated to library operations runs the scheduled task, apart from the probe and artwork schedulers.
+Every execution starts from the beginning and skips completed work by the normal rules.
 Streamarr keeps no checkpoints.
-When an execution ends before the operation ends, the scheduled task runs the operation again: at once when the next server starts after a shutdown (<<server-shutdown>>), after a crash or a kill once db-scheduler finds the lost scheduled task dead, and with backoff after a failure that the execution could not record.
 
-Tasks run in memory: a scan or a refresh admits each task through ADR 0041's adaptive limit and forks and joins its tasks, with structured concurrency on JDK 27 and later; a removal of items with missing files removes one item at a time.
-Each task records its outcome in its own transaction, and an execution keeps no result in memory.
-A task whose failure is recorded does not fail the operation.
-An unexpected failure, or an outcome that cannot be recorded, fails the operation: it admits no further tasks, lets running tasks finish, and ends as failed.
+Each execution first runs ADR 0038's library folder check, because the folder can change between executions.
+A failed check ends the operation as failed, and the library turns `UNHEALTHY` with the check's reason.
 
-A task requests the subject-keyed steps it needs, such as a probe and, after https://github.com/streamarr/streamarr-server/issues/412[#412], artwork, in the transaction that records its outcome.
-Those steps do not belong to the operation: the file watcher, playback and other operations require the same steps, and requests for one subject merge.
-A primary artwork request carries the id of the operation that waits for it, and a background artwork request carries none.
-When an operation requests primary artwork, it takes over a pending request for the same item and sets that request's operation id to the current operation's id.
-The pending request may have no operation id, as with a file-watcher request, or may carry the id of an operation that has ended.
-Only one operation runs for a library at a time.
-A request from outside an operation, such as an artwork edit, keeps the id that the pending request carries.
-Taking over a request that waits to retry runs it again at once, so the operation waits for one fresh attempt, not the backoff.
-A request with changed sources or a stronger refresh mode starts a new generation of the request, and an attempt of an older generation records no result.
-Each item result carries the operation id that its request carried when the result was recorded.
-When an operation takes over a request without new sources or a stronger refresh mode, the request keeps its current generation.
-An attempt of that generation fetches only the images that have no result yet or wait to retry.
-In the transaction that takes over the request, the operation therefore sets the operation's id on each result of the current generation for an image that the request will not fetch again.
-An operation reads only results that carry the operation's id, and never waits for an image that the request will not fetch again.
-A task stays admitted until Streamarr records an outcome for each poster and backdrop that the task requested, so a stop waits only for admitted tasks.
-A task or an operation waits by reading recorded results, never for an in-process signal, because a result can arrive after a restart or through a path that sends no signal.
+Tasks run in memory.
+A scan or a refresh admits each task through link:0041-scans-and-refreshes-admit-tasks-through-an-adaptive-limit.adoc[ADR 0041]'s adaptive limit.
+Each task records its outcome in its own transaction.
+A recorded task failure does not fail the operation.
+An unexpected failure, or an outcome that Streamarr cannot record, fails the operation.
 
-[[library-folder-check]]
-=== The library folder check
+*Waiting.*
+Subject-keyed steps, such as probes and artwork, do not belong to the operation.
+The file watcher, playback and other operations require the same steps.
+An operation takes over a pending primary artwork request by setting the operation's id on the request.
+An operation waits by reading recorded results that carry the operation's id.
+An operation never waits on an in-process signal or a result's time, because a result can arrive after a restart.
+An operation never waits for person or company artwork.
 
-Every library operation starts with the library folder check that link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] defines, before it admits any task.
-ADR 0038 runs the check in a scan and in a removal of items with missing files, and a refresh runs the same check.
-Each execution runs the check again, because the folder can change between executions.
-An execution that completes a stored stop admits no task and runs no check.
-
-A refresh whose check fails ends as a scan whose check fails does.
-It admits no task, so it fetches no metadata and requests no artwork, and it ends as failed.
-The library turns `UNHEALTHY` with the reason that the check found, the same reason that a scan reports.
-The check is all that a refresh reads of the library folder: a refresh reads no media file and changes no file's availability.
-
-An operation whose check fails can never finish.
+*Ending.*
+An operation finishes when every result that its tasks require is recorded.
+The finishing steps then run in a fixed order.
+Each finishing step is keyed by the operation's id and is idempotent, so a restart can run the step again.
+One transaction sets the library's final status and deletes the operation.
+The final status is `HEALTHY` for a finished operation, the prior status for a stopped one and `UNHEALTHY` for a failed one.
 A finished operation therefore marks `HEALTHY` only a library whose folder passed the check.
-The check adds no library status and no setting.
 
-=== Finishing
+*Stopping.*
+A stop admits no new tasks and lets admitted tasks finish their foreground steps.
+A stop never cancels running work, and a stop is not a rollback.
+The library shows `STOPPING` until the stop completes.
+Streamarr stores the stop with the operation, so an execution after a restart completes the stored stop.
+That execution admits no task and runs no folder check.
+A stopped operation skips the finishing steps it has not started and restores the library's prior status.
 
-An operation finishes when every result that its tasks require is recorded, as https://github.com/streamarr/streamarr-server/issues/418[#418] defines: a success or a recorded failure, never an attempt that is still pending.
-A scan requires a recorded probe outcome for each file as the scan found it, regardless of who requested the probe.
-Scans and refreshes also require primary artwork results.
-Primary artwork consists of the posters and backdrops of movies and series, plus the required season and episode artwork.
-An operation waits on the primary artwork requests that carry the operation's id.
-The operation stops waiting when each of those requests has a result that carries the operation's id for every image of the request's current generation.
-Those artwork results count whether the artwork was saved, unavailable or failed.
-After a restart, an execution waits on the same requests, so a scan and a refresh that keeps existing artwork can finish.
-An operation that removes items with missing files requires no result.
-A result recorded after the operation started proves nothing by its time alone, because artwork requested before the operation started can finish later.
-Person and company artwork is background work, which an operation requests and never waits for.
-A retry after a recorded failure never holds an operation open either; its result later replaces the recorded failure.
-
-Once the walk is done and every required result is recorded, the finishing steps run in a fixed order.
-A scan updates file availability and removes items with missing files when the library's setting allows it (ADR 0038).
-Each finishing step is keyed by the operation's id and is idempotent, so a step that a restart interrupted has the same effect when it runs again.
-A finishing step for an operation that has ended does nothing, so a stale execution cannot apply a step to a later operation.
-To end an operation, Streamarr sets the library's final status and deletes the operation in one transaction: `HEALTHY` for a finished operation, the library's status from before the operation for a stopped one, and `UNHEALTHY` for a failed one, including one whose library folder check failed.
-A stopped or failed operation skips the finishing steps that it has not started.
-
-=== The letter index
-
-The letter index counts a library's movies and series by the first letter of each sort title.
-The transaction that adds, removes or renames a movie or series also changes the library's letter index.
-The letter index is therefore current while an operation runs, and no finishing step recalculates the letter index.
-Database triggers change the letter index, so every write counts, including a cascade and a migration.
-A stopped or failed operation leaves a correct letter index, because each finished task's transaction already changed the letter index.
-While a library's titles change, Streamarr pushes the library's counts to subscribers at most once every two seconds.
-The first change after a quiet interval pushes the counts at once.
-
-=== Stopping an operation
-
-A ServerAdmin stops an operation with `stopLibraryScan`, `stopLibraryRefresh` or `stopRemovingItemsWithMissingFiles`, and the library shows `STOPPING`.
-A stop leaves the library usable, as it was before the operation except for the tasks and finishing steps that the operation already finished and the items that it already removed:
-
-* The library returns to the status that it had before the operation started.
-* Every library item is either untouched or fully through its foreground steps: identify, fetch poster and fetch backdrop.
-* No task is stopped halfway.
-* A scan stopped before its finishing steps changes no file's availability and removes nothing (ADR 0038).
-
-A stop is not a rollback: it admits no new tasks and lets the tasks already running finish their foreground steps.
-It never cancels running work, because canceling interrupts running tasks and breaks the pooled database connections that they hold.
-A ServerAdmin's stop is meant to take seconds and at most about a minute: only the few admitted tasks drain, and each step has its own timeouts.
-Streamarr stores the stop request with the operation.
-If the server restarts while the library is `STOPPING`, the new execution completes the stored stop.
-The execution admits no tasks and waits on the primary artwork requests that carry the operation's id, by the same rule as an operation that finishes.
-The execution then restores the library's status from before the operation started.
-A stop does not wait for probes or background artwork; they keep running, and their results appear afterwards.
-A stopped operation requests no new background artwork, and the interface distinguishes a stopped operation from details that are still arriving.
-
-A stop during a scan's finishing removal halts the removal between items: items already removed stay removed, and no item is ever half-removed.
-A stop of the running kind returns the library in `STOPPING`, and a repeated stop returns it unchanged while it stops, as ADR 0026's rule for naturally idempotent mutations requires.
-A stop of a kind that is not running returns a typed rejection with a helpful message, such as "No library scan is in progress, so there is nothing to stop.", which names the running kind when another kind runs.
-
-[[server-shutdown]]
-=== Server shutdown
-
-The server shuts down within about 10 s of SIGTERM.
-The Compose file and the example Kubernetes manifest give the server a grace period of 15 s before they kill the server.
-Every wait during a shutdown has a bound, and together the bounds stay within about 10 s.
-A new wait during a shutdown needs a bound that keeps the shutdown within that budget.
-
-The server stops every db-scheduler scheduler, its periodic in-memory work and its web server at the same time.
-One shared deadline, 5 s by default, bounds the wait for the schedulers, the periodic work and the web server.
-No scheduler waits for another scheduler to stop first.
-The schedulers run the scheduled tasks for probes, keyframe packet scans, bitrate scans, library operations and artwork steps.
-
-A scheduled task that still runs when the shutdown begins has a short time to finish, 3 s by default.
-The server then interrupts the work that the scheduled task still runs.
-The work of a scheduled task is durable, so the next server start can run the work again.
-
-A shutdown interrupt is not a failure.
-The server marks each scheduled task that the interrupt ended as no longer running.
-That scheduled task keeps its due time, its data and its failure count.
-The server records no failure and starts no backoff for that scheduled task.
-The next server start therefore runs that scheduled task at once.
-The server treats a failure this way only when the shutdown's interrupt caused the failure.
-Every other failure follows the failure rules of the work's own ADR, such as the probe failure rules of link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032].
-When the server cannot reach the database to mark a scheduled task as no longer running, the scheduled task stays marked as running.
-db-scheduler then finds that scheduled task dead and runs the scheduled task again, as after a crash.
-
-A scheduled task can also fail just before the shutdown's interrupt, for a reason that the shutdown did not cause.
-The server stores that failure by the failure rules of the work's own ADR.
-Storing the failure can wait for the database.
-When the shutdown's interrupt ends that wait, the server stores no failure.
-That scheduled task then stays marked as running.
-db-scheduler finds that scheduled task dead and runs the scheduled task again, as after a crash.
-db-scheduler counts one failure for that scheduled task when db-scheduler finds the scheduled task dead.
-link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] gives the same rule when the server cannot save a probe's failure reason.
-
-A server shutdown is the only path that interrupts a library operation's running tasks.
-The process ends, and the next server start runs the operation again from the start.
-The library keeps its busy status until then.
-
-Before the web server waits for its open requests, the server answers every held segment request with `503 Service Unavailable` (link:0019-recoverable-jit-hls-segment-delivery.adoc#decision-held-at-shutdown[ADR 0019]).
-
-After the shared deadline, the server closes its stream sessions, its subscription deliveries and its database connections.
-The server waits at most 1 s for each of those closes.
-The server ends its TMDB downloads without waiting for the downloads to finish.
-The server's last metrics publish also waits at most 1 s.
-No metrics publish reads the database.
-A gauge that counts database rows reports the count that a background count last read, so the gauge can lag by one count interval.
-Until a count succeeds, after a count fails, and once its last count is older than two count intervals, such a gauge reports no value.
-
-*Why:* A deploy by `docker compose down` and `docker compose up` waits for the old server's shutdown.
-A shutdown should therefore take no longer than the work needs to end safely.
-Before this decision, the schedulers stopped one after another.
-Each scheduler let running work finish for up to 30 s, then interrupted the work and waited up to 30 s more.
-A held segment request whose worker did not answer held the web server's graceful shutdown for 30 s.
-Those waits could pass the old grace period of 45 s, and the platform then killed the server.
-A killed server leaves its running scheduled tasks marked as running.
-Those scheduled tasks ran again only once a later server found those scheduled tasks dead, 45 to 90 s later.
-An interrupted probe or scan also counted a failure and moved its due time out by its backoff.
-The work of a scheduled task is durable, so ending the work early loses nothing that the next start cannot run again.
-The last metrics publish reads every gauge before it sends.
-A gauge that counted rows on that read waited up to the connection pool's 30 s timeout while PostgreSQL was stopped, and every other shutdown step waited behind the publish.
-
-https://github.com/streamarr/streamarr-server/pull/929[streamarr/streamarr-server#929] measured the seconds from SIGTERM to the server's exit, with synthetic media:
-
-* A scan whose worker stopped answering took 36 s before the change and 3.4 to 3.5 s after the change.
-* A held segment request whose worker stopped answering took 30.5 s before the change and 0.4 to 0.5 s after the change.
-* A stream with PostgreSQL and the worker stopped first took 10 to 30 s before the change and 6.4 s after the change.
-* An idle server took about 0.4 s before the change and after the change.
-* On an earlier revision of the same change, artwork downloads whose image host stopped sending kept the server running until the platform killed the server.
-On a later revision, the server exited in 3.4 to 3.6 s.
-* On that earlier revision, the slowest shutdowns took 7.6 to 9.2 s.
-In those runs, a stream session request waited for a probe, or PostgreSQL was stopped or did not answer.
-
-After every measured shutdown with busy schedulers, no scheduled task stayed marked as running and the server counted no failure.
-The next server start ran every interrupted scheduled task again within 5 s.
-The library then ended in the same state as a run that was never shut down.
-
-=== Scheduled library scans
-
-Streamarr stores one server-wide scan schedule in its single server-settings row.
-The schedule scans every library and defines:
-
-* whether scheduled scans run, on by default and changed with `enableLibraryScanSchedule` and `disableLibraryScanSchedule`;
-* an interval in whole hours that divides 24, 24 by default, so scans start at the same times every day;
-* a start time, 00:00 by default, in the server's time zone; the schedule stores no zone of its own.
-
-`changeLibraryScanSchedule` changes the interval and the start time, and the next firing moves to match.
-A recurring scheduled task runs the schedule, and db-scheduler reschedules it under one identity, so each firing requests one scan operation per library, each a separate job, as a cron schedule creates a separate job for each occurrence.
-A firing skips a busy library and never queues a scan for it.
-When the server was down at one or more scheduled times, the schedule runs once at startup.
-A ServerAdmin turns the schedule on or off or changes it through mutations that the authorization service checks, and the audit trail records that ServerAdmin on the change.
-A firing is not a ServerAdmin's request: it requests scans as the System actor, a reserved identity that cannot sign in and holds no Household or Profile, and the audit trail records the System actor on each scheduled scan.
+*Requesters.*
+A server-wide scan schedule requests a scan for each idle library as the System actor and skips each busy library.
 A scheduled scan follows every rule of a scan that a ServerAdmin starts.
-Every library operation records who requested it, a ServerAdmin's account or the System actor, and an execution after a restart keeps the original requester.
+Every library operation records its requester and keeps the requester across restarts.
 
-=== One active server
+*One active server.*
+Exactly one Streamarr server runs against a database at a time, as link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] requires.
+Deployments stop the old server before they start the new one.
+link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc[ADR 0072] decides how a shutdown interrupts an execution.
 
-Exactly one Streamarr server runs against a database at a time, as link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]'s one-replica topology already requires.
-Deployments stop the old server before they start the new one, and link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]'s server deployment follows this rule.
-Stream sessions, the file watcher and caches act within one process and depend on this rule.
+Explicitly deferred:
 
-A startup guard is deferred.
-The guard would hold a session-level PostgreSQL advisory lock for the process lifetime, so that a second server refuses to start with a clear message, and PostgreSQL would release the lock automatically if the holder crashed.
-It is deferred because:
-
-* db-scheduler already keeps two servers from running the same library operation, so durable library work does not need the guard;
-* what the guard would protect is in-memory state: stream sessions, the file watcher and caches;
-* a home server is rarely started twice, and the deployment rule covers that case;
-* the guard would have to be removed or reworked if several servers ever run on purpose.
-
-Streamarr revisits the guard before any deployment can run overlapping servers, including rolling updates, not only when horizontal scaling begins.
-
-=== Build order
-
-* The lifecycle ships after https://github.com/streamarr/streamarr-server/issues/412[#412], so that pending artwork survives a restart and an execution after a restart can wait for it.
-* Scheduled scans ship after ADR 0038's rules, so that a share that unmounts cannot empty a library overnight.
-
-=== Explicitly deferred
-
-* Durable per-task request rows that record which pending steps each operation requested.
-They return when an operation needs membership beyond the operation id that artwork requests and item results carry, such as a per-title status for a single-title refresh (https://github.com/streamarr/streamarr-server/issues/429[#429]) or fix match (https://github.com/streamarr/streamarr-server/issues/430[#430]).
-* The single-server startup guard, until a deployment can run overlapping servers.
+* Durable per-task request rows, until an operation needs membership beyond its id, such as a single-title refresh (https://github.com/streamarr/streamarr-server/issues/429[streamarr/streamarr-server#429]) or fix match (https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]).
+* A startup guard that refuses a second server, until a deployment can run overlapping servers.
 
 == Consequences
 
-* A restart no longer turns a busy library `UNHEALTHY`; the operation runs again, and the normal rules skip completed work.
-* After a crash, after the platform kills a server whose shutdown outlasts the grace period, or after a shutdown stops the server from storing a failure, a library stays busy without progress until db-scheduler finds the lost scheduled task dead.
-* A shutdown redoes work that the old 30 s drain would have let finish.
-A probe, a scan, a library operation's task or an artwork step that the shutdown interrupts runs again from its start after the restart.
-* A web request that the shared deadline does not end, such as a stream session request that waits for a probe, holds the shutdown until the deadline.
-* An execution after a restart waits only for the primary artwork that its operation requested, because artwork requests and item results carry the operation's id.
-* Scheduled scans read every library's storage on schedule, even when nothing changed.
-* If Streamarr repeatedly fails to commit the transaction that sets the library's final status and deletes the operation, the library stays busy.
-The scheduled task runs the operation again with backoff until that transaction commits.
-* Two transactions that add titles with the same first letter to the same library wait for each other on that letter's row until the first transaction commits.
-* A finished refresh never clears a folder problem.
-A refresh of a library whose folder fails the check ends `UNHEALTHY` with the check's reason, and a refresh that finishes has passed the check.
-* A refresh after the ServerAdmin fixes the folder marks the library `HEALTHY` without a full scan.
-* A refresh cannot update metadata from stored records while the library folder fails the check, for example while its share is unmounted.
-* A refresh checks the library folder only at its start.
-A share that unmounts while a refresh runs does not fail that refresh, so the refresh can finish and mark the library `HEALTHY`.
-The next scan or refresh runs the check and reports the problem.
+* A restart no longer turns a busy library `UNHEALTHY`.
+* After a crash, a library stays busy until db-scheduler finds the lost scheduled task dead.
+* Scheduled scans read every library's storage, even when nothing changed.
+* A refresh after a ServerAdmin fixes the folder marks the library `HEALTHY` without a full scan.
+* A refresh checks the folder only at its start, so a share that unmounts during the refresh shows up at the next operation.
 
 == Rejected Alternatives
 
-* Durable fan-in now, with per-task request rows and dependency tracking between steps — counting completions durably is a protocol of its own, and an operation id on each subject's one request is enough to tell which results an operation waits for.
-* Waiting on the primary artwork of each item whose result for fetching metadata carries the operation's id — a scan records no result for fetching metadata and would wait for no artwork, and a refresh that keeps every stored image requests no artwork and would never finish.
-* Starting a new generation when an operation takes over a request — every image would download again, even an image whose result no retry would replace.
-* Counting each result of the current generation whatever operation id the result carries — the operation would read results produced for another operation.
-* Proving completion by the operation's start time — artwork requested before the operation started can finish later, so a refresh would skip a title it never refreshed or finish on artwork fetched for a weaker request.
-* A scheduled task for each task — db-scheduler cannot report when a group finishes and deletes a successful one-time execution, so the operation could not tell when its tasks finished.
-* A workflow engine beside db-scheduler — it adds a second durable engine with its own replay model, and a caller could not share a subject-keyed step that another caller requested.
-* Queueing a second operation, or upgrading the running operation to a stronger request — a queue needs its own durable state and ordering, the ServerAdmin cannot see when queued work will start, and an upgraded refresh would refresh some titles twice.
-* Checkpointing progress inside an operation — a checkpoint must stay valid while files change between executions, and walking the library again reads its current state.
-* Canceling running work on a stop — canceling interrupts running tasks, breaks the pooled connections that they hold, and leaves items half done.
-* Crash-recovery markers that turn interrupted work `UNHEALTHY` at startup — they discard accepted work and report a failure that nobody caused.
-* Letting running work finish for up to 30 s at shutdown, one scheduler after another — the waits added up past the grace period, the platform killed the server, and the killed work ran again only 45 to 90 s later.
-* A longer grace period — a deploy waits for the whole shutdown, and work that waits on a worker or an image host that stopped answering never ends by itself.
-* Counting a shutdown interrupt as a failure — the backoff delays the work after the restart, and the failure count reports a failure that nobody caused.
-* Bounding the whole last metrics publish, gauge reads included, instead of keeping the database off every publish — the server would have to own the meter registry that Spring Boot also closes, and a publish would still wait for the database outside a shutdown.
-* Leaving each interrupted scheduled task marked as running — the next server runs the scheduled task only once db-scheduler finds the scheduled task dead, 45 to 90 s later.
-Only a scheduled task whose failure the server was still storing at the interrupt stays marked as running (<<server-shutdown>>).
-* Marking a scheduled task as no longer running when the shutdown's interrupt stops the server from storing the scheduled task's failure — the server would drop a failure that the work reported.
-A scheduled task that keeps failing would then run again at once after every such shutdown.
-The case needs a failure in the last seconds before the interrupt and a database wait that outlasts the time to finish.
-* Marking such a scheduled task as no longer running and counting one more failure — ADR 0032 saves a probe's failure reason and schedules the probe's retry in one transaction, and a count without a reason would separate the two.
-* Starting the work in memory after storing the operation and compensating when the work cannot start, as the first proposal did — scheduling the scheduled task in the mutation's transaction leaves no gap to compensate.
-* Running every missed scheduled scan after downtime — the scans would repeat back to back and find the same state.
-* Intervals that do not divide 24, or cron expressions — start times would move from day to day, and cron adds a syntax for one setting.
-* Storing a time zone with the schedule — the schedule would disagree with the server's clock and logs.
-* Recalculating the letter index after each item — each recalculation reads every title in the library, so a scan's recalculations grow with the square of the library's size.
-* Recalculating the letter index at a fixed interval while an operation runs — the letter index lags the titles, and each recalculation still reads every title in the library.
-* Changing the letter index from an application listener in the writer's transaction — every write path must publish an event, and a rename must carry the old letter.
-* Changing the letter index after the writer's transaction commits — a crash between the two commits loses the change, and nothing repairs the letter index.
-* Marking the library `HEALTHY` after every finished operation while a refresh runs no folder check — a refresh that finishes after a scan's check failed would mark the library `HEALTHY` while the folder problem remains, and hide the broken folder.
-* Letting only a finished scan clear a folder problem, so that a finished refresh keeps the library `UNHEALTHY` — a library whose folder the ServerAdmin fixed would stay flagged until a full scan, and the library's status would follow two rules for one fact, the state of its folder.
-* Running the check again when a refresh finishes — a refresh reads no media file and removes nothing, so a share that unmounts while it runs costs no data, and the next scan or refresh reports the problem; one check at the start keeps the rule simple.
+* Per-task request rows now — the operation's id on each request tells which results the operation waits on.
+* A workflow engine beside db-scheduler — a second durable engine, and callers could not share a subject-keyed step.
+* Queueing or upgrading operations — a queue needs its own durable state, and an upgrade refreshes some titles twice.
+* Checkpoints — files change between executions, and a fresh walk reads the current state.
+* Canceling on a stop — canceling breaks pooled connections and leaves items half done.
+* Proving completion by the operation's start time — artwork requested earlier can finish later.
 
 == References
 
-* link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers]
-* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019: Recoverable Just-In-Time HLS Segment Delivery]
-* link:0025-cedar-decides-authorization.adoc[ADR 0025: Cedar Decides Authorization; PostgreSQL Keeps the Relationships]
-* link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026: Mutations Return Payloads Whose Expected Errors Are Typed Unions; Top-Level Errors Carry Failure]
-* link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032: Media File Probe Results Are Persisted and Playback Reads Them]
-* link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033: The Transcode Worker Is a Separate Service and Repository, and the Server Runs No FFmpeg]
-* link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038: Streamarr Removes Media Only When a Finished Scan Confirms Every File Is Missing]
-* link:0041-scans-and-refreshes-admit-tasks-through-an-adaptive-limit.adoc[ADR 0041: Scans and Refreshes Admit Tasks Through an Adaptive Concurrency Limit]
-* https://docs.spring.io/spring-batch/reference/domain.html[Spring Batch: The Domain Language of Batch]
-* https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/main/java/com/github/kagkarlsson/scheduler/task/Execution.java[db-scheduler: the execution model]
-* https://github.com/kagkarlsson/db-scheduler#recurring-tasks[db-scheduler: recurring tasks]
-* https://github.com/streamarr/streamarr-server/pull/929[streamarr/streamarr-server#929: stop the server within about 10 s of SIGTERM]
-* https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS[PostgreSQL: advisory locks]
+* link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026: mutation contract]
+* link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038: library folder check]
+* link:0041-scans-and-refreshes-admit-tasks-through-an-adaptive-limit.adoc[ADR 0041: task admission]
+* link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc[ADR 0072: server shutdown]

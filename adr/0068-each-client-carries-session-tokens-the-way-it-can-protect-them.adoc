@@ -1,0 +1,79 @@
+= ADR 0068: Each Client Carries Session Tokens the Way It Can Protect Them
+
+== Status
+
+Accepted
+
+== Context
+
+link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016] defines one token model: a rotating refresh token per session and short-lived access tokens.
+Clients differ in what they can protect.
+
+A native app has platform secure storage and controls every request it sends.
+A browser runs page script, so a cross-site scripting bug can read anything that script can read.
+A browser also sends cookies with every request, so cookies invite cross-site request forgery.
+A playlist-driven player, such as AVPlayer, cannot attach headers to the segment requests that a playlist spawns.
+A self-hosted install often sits behind a reverse proxy that logs request URLs.
+
+== Decision
+
+One token model has three carriers, and no carrier weakens validation.
+
+Native apps send access tokens in an `Authorization: Bearer` header and keep refresh tokens in platform secure storage.
+Native apps keep no cookie jar: they disable cookie storage, acceptance and sending.
+Bearer requests skip CSRF checks only because no cookie rides them.
+A client that keeps cookies and that the server does not know fails closed with a CSRF rejection.
+That client never silently loses the protection.
+
+Browsers never touch tokens from script.
+Both tokens travel as `httpOnly`, `SameSite`, `Secure` cookies.
+The refresh cookie is scoped to the refresh endpoint's path.
+Cookies are ambient credentials, so every request that carries any Streamarr cookie needs a double-submit CSRF token.
+That rule covers login.
+Login carries its credential in the body, so a browser reaches login without an auth cookie.
+Without a CSRF check, an attacker could sign a victim's browser into the attacker's Account and then pair a TV to that Account.
+The server writes a host-bound, script-readable CSRF cookie on a browser's first request.
+A returning browser therefore carries that cookie before it can post a login.
+For a browser on its first contact, setup, login and refresh accept only JSON, and the server grants no cross-origin access.
+The web client is same-origin, so Streamarr configures no CORS.
+
+Development over plain HTTP may drop the `Secure` attribute, because Safari refuses `Secure` cookies over plain HTTP.
+Dropping `Secure` needs both an explicit flag and an active development or test profile.
+The flag without such a profile fails startup.
+
+`httpOnly` narrows cross-site scripting but does not remove it: an injected script can still ride the session.
+Spring Security's default security headers, a Content-Security-Policy and output encoding therefore stay required.
+HTTP `TRACE` stays disabled, so a cross-site trace cannot echo a cookie back to script.
+
+Playlist-driven players receive a playback token embedded in each manifest, playlist and segment URL that the server issues.
+The playback token authorizes only playback of one stream session.
+The server validates the playback token exactly like a header token.
+The server redacts playback tokens from its own request logs and traces.
+A reverse proxy's logs still record those URLs.
+The playback-only scope and the binding to one stream session limit what a captured URL is worth.
+
+== Consequences
+
+* The server validates all three carriers on the same path.
+* The Apple clients must keep cookie storage disabled, because the CSRF exemption for bearer requests depends on it.
+* The web client must echo the CSRF token on every unsafe request, including login and refresh.
+* Cross-site scripting in the web client can ride a session but cannot steal its tokens.
+* A captured playback URL is worth at most one stream session, until its expiry or until link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] revokes it.
+* Plain-HTTP development needs two deliberate switches, so a production deployment cannot drop `Secure` by accident.
+
+== Rejected Alternatives
+
+* Script-readable token storage, such as `localStorage` or plain cookies — cross-site scripting could steal the tokens instead of only riding the session.
+* `Authorization` headers on segment requests — playlist-driven players cannot attach them.
+* CSRF checks only on requests that carry an auth cookie — that skips login, the one request a fresh browser makes without an auth cookie.
+* Fetch metadata (`Sec-Fetch-Site`) as the CSRF discriminator — it is a resource-isolation policy, it exempts any client that omits the header, and it deserves its own decision.
+* A CORS policy for the web client — the client is same-origin, so a policy would only widen the attack surface.
+
+== References
+
+* link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016: Sessions Use Rotating Refresh Tokens and Short-Lived Signed Access Tokens]
+* link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers]
+* link:0021-device-pairing-over-streamarr-transport.adoc[ADR 0021: Device Pairing Follows RFC 8628 Semantics over Streamarr Transport]
+* link:0067-spring-security-authenticates-accounts-with-argon2id-passwords-and-an-mfa-policy.adoc[ADR 0067: Spring Security Authenticates Accounts with Argon2id Passwords and an Admin-Set MFA Policy]
+* https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html#login-csrf[OWASP CSRF Prevention Cheat Sheet: Login CSRF]
+* https://docs.spring.io/spring-security/reference/7.0/servlet/exploits/csrf.html#csrf-considerations-login[Spring Security: CSRF Considerations — Logging In]

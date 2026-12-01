@@ -91,6 +91,7 @@ None at present.
 - [ADR 0064: Copied Audio Ends Playback at Its Last Media Segment](adr/0064-copied-audio-ends-playback-at-its-last-segment.adoc)
 - [ADR 0065: Below the Segment Folder, the Server Deletes Only the Entries That the Segment Store Writes](adr/0065-below-the-segment-folder-the-server-deletes-only-what-the-segment-store-writes.adoc)
 - [ADR 0066: The Multivariant Playlist Lists the Encoded Variant Nearest 2000 kb/s First](adr/0066-the-multivariant-playlist-lists-the-encoded-variant-nearest-2000-kbps-first.adoc)
+- [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 
 ## Domain language
 

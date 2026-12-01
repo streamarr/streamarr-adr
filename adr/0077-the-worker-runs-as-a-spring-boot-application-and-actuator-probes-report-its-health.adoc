@@ -1,0 +1,71 @@
+= ADR 0077: The Worker Runs as a Spring Boot Application, and Actuator Probes Report Its Health
+
+== Status
+
+Accepted
+
+== Context
+
+link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] moves the transcode worker into its own repository and image.
+ADR 0033 first kept the worker a plain Java process with a custom gRPC health service on a dedicated port.
+That plan made the worker carry its own configuration, lifecycle and health code.
+The server already runs on Spring Boot.
+Spring Boot Actuator gives Kubernetes standard liveness and readiness probes.
+
+An orchestrator asks a worker two questions.
+Liveness asks whether to restart the process.
+Readiness asks whether the worker can take work.
+The server dispatches jobs only through the worker session, so neither probe decides dispatch.
+
+This ADR replaces ADR 0033's plain Java runtime and custom gRPC health service.
+link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] decides how worker sessions are secured.
+
+== Decision
+
+The worker runs as a Spring Boot application with Actuator.
+Spring manages the worker's configuration, startup and shutdown, including the worker session and its execution resources.
+The worker build includes the HTTP runtime that Actuator needs.
+The worker build includes no server code: no authentication, no persistence, no GraphQL and no server application code.
+The worker's engine, which builds and runs FFmpeg, stays independent of Spring.
+
+Actuator's liveness and readiness probes replace the custom gRPC health service.
+Liveness reports local process health.
+Liveness stays healthy while the server is unreachable.
+Readiness requires a finished startup and a worker session that the server accepted.
+A worker whose capacity is fully in use stays ready.
+The server dispatches by the capabilities and capacity that the worker advertises on the worker session, never by readiness.
+
+Session loss withdraws readiness.
+The worker then stops its job attempts and exits.
+A deployment supervisor, such as a Compose restart policy or Kubernetes, starts a new worker process.
+The new worker process becomes ready once the server accepts its worker session.
+
+The worker's HTTP port serves orchestrator probes.
+The worker exposes only the Actuator endpoints that the deployment needs.
+The server never dials the worker's HTTP port, for control, dispatch or health.
+In a mesh, the deployment keeps the orchestrator probes reachable.
+
+The server's own liveness and readiness stay independent of worker availability, as ADR 0033 requires.
+The server therefore stays reachable with zero workers, and workers can open worker sessions.
+
+== Consequences
+
+* The worker gains Spring Boot and an HTTP runtime.
+  The worker's packaged dependencies stay separate from the server application.
+* The worker drops its custom gRPC health code, and the server and the worker share one probe model.
+* The worker opens an inbound port, and only the orchestrator uses that port.
+* A worker restart is the only recovery from session loss inside the worker.
+  The worker keeps no state across a disconnect, and the server owns recovery and redispatch.
+* The engine builds and tests without Spring.
+
+== Rejected Alternatives
+
+* Keep a custom gRPC health service — duplicates the lifecycle and probe support that Actuator provides.
+
+== References
+
+* link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033: The Transcode Worker Is a Separate Service and Repository, and the Server Runs No FFmpeg]
+* link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035: Worker Sessions Use Plaintext gRPC, and the Mesh Secures Distributed Deployments]
+* https://github.com/streamarr/streamarr-transcode-worker/issues/3[streamarr/streamarr-transcode-worker#3: Worker extraction and standalone build]
+* https://docs.spring.io/spring-boot/reference/actuator/endpoints.html[Spring Boot Actuator endpoints and Kubernetes probes]
+* https://istio.io/latest/docs/ops/configuration/mesh/app-health-check/[Istio application health checks]

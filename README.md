@@ -42,7 +42,7 @@ None at present.
 - [ADR 0011: Remove MapStruct](adr/0011-remove-mapstruct.adoc) — superseded by ADR 0040
 - [ADR 0012: Filepath URI Encoding](adr/0012-filepath-uri-encoding.adoc)
 - [ADR 0013: Stream Decision Architecture](adr/0013-stream-decision-architecture.adoc)
-- [ADR 0014: Protocol-Agnostic Pagination](adr/0014-protocol-agnostic-pagination.adoc)
+- [ADR 0014: Services Page Every List through One Shared Pager over Positions, and the GraphQL Adapter Owns Cursors](adr/0014-protocol-agnostic-pagination.adoc)
 - [ADR 0015: Authorization, Profiles, and Content Controls](adr/0015-authorization-profiles-and-content-controls.adoc)
 - [ADR 0016: Authentication Mechanisms and Session Security](adr/0016-authentication-mechanisms-and-session-security.adoc)
 - [ADR 0017: Persisted Playback-Enforcement Lifecycle](adr/0017-playback-enforcement-lifecycle.adoc) — superseded by ADR 0018

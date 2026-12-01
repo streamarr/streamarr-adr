@@ -1,4 +1,4 @@
-= ADR 0014: Protocol-Agnostic Pagination
+= ADR 0014: Services Page Every List through One Shared Pager over Positions, and the GraphQL Adapter Owns Cursors
 
 == Status
 
@@ -6,78 +6,89 @@ Accepted
 
 == Context
 
-Services returned `graphql.relay.Connection<T>`, built `DefaultEdge`/`DefaultPageInfo`, and encoded/decoded Base64 cursors via `CursorUtil`.
-This coupled the service layer to the Relay Connection specification.
-Swapping GraphQL for REST would require rewriting the service layer, violating the protocol-agnosticism principle in link:0005-tdd-and-behavior-testing.adoc[ADR 0005].
+link:0003-keyset-pagination.adoc[ADR 0003] pages lists by keyset, and GraphQL exposes those pages as Relay cursor connections.
+Services once built Relay connections and encoded cursors themselves.
+Relay connections are specific to GraphQL, so those services coupled the service layer to one protocol, against the hexagonal rule of link:0005-tdd-and-behavior-testing.adoc[ADR 0005].
 
-The Relay Connection spec (https://relay.dev/graphql/connections.htm) is inherently GraphQL-specific.
-REST APIs use different pagination models such as JSON:API cursor pagination (https://jsonapi.org/profiles/ethanresnick/cursor-pagination/).
-
-Later, sixteen connections paged in four different ways.
-Library and Continue Watching cursors carried the whole media filter.
-Administration lists reused that cursor but each wrote its own seek.
-Device, sharing and invitation lists carried only an item ID, looked up that item's row, and failed with `INVALID_CURSOR` once the item was removed.
-The security audit log used its own cursor format, and three lists paged in memory.
-Every list repeated reverse handling, over-fetching and cursor checks, and each new list chose among these patterns again.
+Lists also paged in several different ways.
+Some cursors carried the whole media filter.
+Some cursors carried only an item ID and looked up that item's row, so the next page failed once an administrator removed the item.
+Some lists paged in memory.
+Every list repeated reverse handling, over-fetching and cursor checks, and the patterns drifted apart.
 
 == Decision
 
-Extract Relay-specific pagination logic from the service layer into the GraphQL adapter layer.
-Services return a protocol-agnostic `MediaPage<T>` containing `PageItem<T>` records.
-Protocol adapters convert `MediaPage` into protocol-specific responses:
+Services page every cursor-paginated list through one shared pager over positions.
+The GraphQL adapter owns cursors and Relay connections.
 
-* **GraphQL/Relay**: `RelayConnectionAdapter` maps `PageItem` to `DefaultEdge` with encoded cursors and builds `DefaultPageInfo`
-* **Other protocols**: a future adapter, for example one for JSON:API cursor pagination, would map `PageItem` to that protocol's resources and links.
-No such adapter ships, because Streamarr delivers its API through GraphQL only (link:0002-graphql-over-rest.adoc[ADR 0002]).
+image::diagrams/0014-shared-pager-layers.png[Client, GraphQL adapter, shared pager and keyset read, with a removed item's position anchoring the next page]
 
-Cursor encoding, decoding, and filter validation are protocol-layer concerns handled by `CursorUtil` for Relay, not by services.
+=== Services return protocol-agnostic pages
 
-The database keyset pagination queries (jOOQ seek conditions) are completely unchanged.
+A service returns a page: the items, each item's position, and whether a next and a previous page exist.
+Services never depend on Relay types.
+The GraphQL adapter turns a page into a Relay connection.
+Only the GraphQL adapter encodes, decodes and validates cursors.
+Streamarr serves its API through GraphQL only (link:0002-graphql-over-rest.adoc[ADR 0002]), so no other adapter ships.
+A future REST adapter would map the same page to its own protocol.
 
-=== One way to page every list
+=== One pager builds every page
 
-Every cursor-paginated list pages through one shared `Pager`.
+* A list declares its order: the type of value the list sorts by, and one direction for that value and the item ID.
+* A list reads rows beyond a position in that order, up to a limit.
+* The shared pager turns those reads into a page and its flags.
+  The shared pager alone handles over-fetching, anchor rows and reverse paging.
+* Ties on the sort value break by item ID, in the same direction as the sort value.
 
-* A list implements `PagedList`. It declares its order: the type of value it sorts by and one direction for that value and the item ID. It reads up to a limit of rows beyond a position in that order. Nothing else is list-specific.
-* A position is a typed sort value and an item ID. `Pager` turns reads beyond positions into a page and its `hasNextPage` and `hasPreviousPage` flags. Lists never strip anchor rows, over-fetch or reverse results themselves.
-* A position does not need a row. When the item a cursor names has left the list, the next page starts where that item was. No list fails a cursor because its item was removed.
-* `Pager` rejects a position whose value cannot belong to the list's order, such as text for a list ordered by time.
-* A cursor encodes a position, the list's name and a fingerprint of the list's scope, such as the Profile. It continues only the list and scope that issued it. A cursor from another list, another scope, or with an unreadable position fails with `INVALID_CURSOR`.
-* Decoding a cursor is total. Any cursor a client sends either yields a position or fails with `INVALID_CURSOR`, whichever decoding step rejects it. One rejection boundary wraps the whole decode, so a new field or check cannot let a different error through. Each decoder's tests derive malformed cursors from a genuine one instead of listing bad inputs by hand: every field at every depth removed or replaced by every JSON shape, the payload cut at every length, and seeded random bytes.
-* Every list pages in SQL. Repositories read rows beyond a position through one shared jOOQ keyset query, which binds each typed value exactly, so instants never pass through `java.sql.Timestamp`. No list loads its rows to sort or slice a page in memory. When a rule needs facts beyond the page, the list reads those facts in a second small query and keeps the rule in one place. The Profile picker, for example, reads the Household's Kid Profiles to decide which Profiles on the page are locked.
-* Edges expose `orderKey` through the `OrderedEdge` interface only on lists that publish live changes. Every list can compute the key, so adding live changes to another list is a schema change only.
-* Each list's integration test extends one shared contract. The contract pages the list forward and backward against PostgreSQL and checks ties and removed items.
+=== A position needs no row
 
-Lists move to the shared `Pager` one pull request at a time. Continue Watching moved first, and the Library moves last.
+* A position is a typed sort value and an item ID.
+* When the item that a cursor names has left the list, the next page starts where that item was.
+  No list fails a cursor because the cursor's item was removed.
+* The shared pager rejects a position whose value cannot belong to the list's order, such as text for a list ordered by time.
+
+=== A cursor continues one list and scope
+
+* A cursor encodes a position, the list's name and a fingerprint of the list's scope, such as the Profile.
+* A cursor continues only the list and scope that issued the cursor; a cursor from another list or scope fails with `INVALID_CURSOR`.
+* Cursor decoding is total.
+  Any cursor that a client sends either yields a position or fails with `INVALID_CURSOR`.
+  One rejection boundary wraps the whole decode, so a new field or check cannot let a different error through.
+
+=== Every list pages in SQL
+
+* Every list reads its rows beyond a position through one shared keyset query.
+* No list loads its rows to sort or slice a page in memory.
+* When a rule needs facts beyond the page, the list reads those facts in a second small query and keeps the rule in one place.
+
+=== Order keys appear only on live lists
+
+Edges expose an order key only on lists that publish live changes (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
+Every list can compute the key, so adding live changes to another list changes only the schema.
 
 == Consequences
 
-* Services are truly protocol-agnostic.
-* Adding a new protocol adapter requires zero service-layer changes.
-* `MediaPage<T>` is a minimal record: `items` + `hasNextPage` + `hasPreviousPage`.
-* `PageItem<T>` pairs each entity with its sort-field value so adapters can build cursors without knowing entity internals.
-* Cursor format is protocol-specific as Relay and JSON:API use different encodings for the same keyset state
-* Cursor filter validation (preventing mid-pagination filter changes) moves to the protocol layer boundary, consistent with "validate inputs at the API boundary" (see link:0005-tdd-and-behavior-testing.adoc[ADR 0005])
-* A new list implements two methods and extends one test contract; page flags, cursors and removed-item handling come with `Pager`.
-* After an administrator removes the device, block or invitation a page ended on, the next page loads instead of failing.
-* A continued page costs one query when the cursor's item is still in the list. When that item has left the list, one more limit-1 query decides `hasPreviousPage` or `hasNextPage`.
-* Ties on a sort value fall back to item ID in the same direction as the sort value. A list whose ties ran the other way changes its tie order when it moves.
-* Cursors issued before a list moves no longer decode. Streamarr has no production instances, and clients treat cursors as opaque.
+* The service layer stays independent of GraphQL, and a new protocol adapter needs no service change.
+* A new list writes only its order and its read; page flags, cursors and removed-item handling come with the shared pager.
+* Each list's integration test extends one shared paging contract.
+* After an administrator removes the device, block or invitation that a page ended on, the next page loads instead of failing.
+* A continued page costs one query while the cursor's item stays in the list.
+  When the item has left the list, one more small query decides the flag on the cursor's side.
 
 == Rejected Alternatives
 
 * Keep ID-only cursors that look up their item's row — a removed item fails the next page, and every list needs its own lookup query.
-* Let each list keep its own page assembly — every new list repeats over-fetching, reverse handling and cursor checks, and the four patterns keep drifting apart.
-* Read one row the other way on every continued page to decide the opposite flag — the common case, where the cursor's item is still listed, would cost a second query.
-* Sign cursors — clients never need to forge positions, and a forged position can only move within lists the caller may already read. Validating the decoded position against the list's order is enough.
-* Translate each decoding step's failures where it happens and list known bad cursors in tests — every new field or check could let a different error through as `INTERNAL`. Review kept finding the next malformed cursor this way.
-* Page small lists in memory — a list that looks small can grow without notice. Profile activity loaded a Profile's whole viewing history on every page request. Two ways to page would also let the in-memory lists drift from the shared contract.
-* Expose `orderKey` on every connection — administration lists would carry a field that no client reads until they publish live changes.
+* Let each list keep its own page assembly — every list repeats over-fetching, reverse handling and cursor checks, and the patterns drift apart.
+* Sign cursors — a forged position moves only within lists the caller may already read, so validating the decoded position against the list's order suffices.
+* Translate each decoding step's failures where the failure happens — every new field or check could let a different error through.
+* Page small lists in memory — a list that looks small can grow without notice.
+* Expose the order key on every connection — lists without live changes would carry a field that no client reads.
 
 == References
 
 * link:0002-graphql-over-rest.adoc[ADR 0002: GraphQL Over REST]
 * link:0003-keyset-pagination.adoc[ADR 0003: Keyset Pagination Over Offset]
 * link:0005-tdd-and-behavior-testing.adoc[ADR 0005: TDD and Behavior Testing]
+* link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042: GraphQL Subscriptions Keep Queried Screens Current over WebSocket until Token Expiry]
 * https://relay.dev/graphql/connections.htm[Relay Connection Specification]
 * https://jsonapi.org/profiles/ethanresnick/cursor-pagination/[JSON:API Cursor Pagination Profile]

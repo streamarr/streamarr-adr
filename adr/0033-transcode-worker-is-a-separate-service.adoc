@@ -4,285 +4,107 @@
 
 Accepted
 
-NOTE: link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] supersedes this ADR's plain Java runtime, custom gRPC health protocol, and dual listeners.
-ADR 0035 also supersedes this ADR's fixed-only plaintext bind, application certificates, and certificate-based image tests.
-The worker now runs on Spring Boot with Actuator probes and one plaintext application transport.
-In distributed deployments, the service mesh protects that transport.
-The separate repository and image, the server execution boundary, media mounts, the single server replica, and the final image cutover remain in force.
-
-An amendment to this ADR replaces the rule that contract changes are additive.
-Contract changes now stay compatible on the wire, and a removed field keeps its number and name reserved (<<decision-wire-compatible>>).
-
 == Context
 
-link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] introduced outbound transcode workers in the server's repository and jar.
-One Maven module builds both, and one image exposes `web` and `worker` process types.
-Local playback runs FFmpeg inside the server.
-Remote workers are optional.
+link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] introduced outbound transcode workers.
+The server's repository and jar built both the server and the worker.
+Local playback ran FFmpeg inside the server, and remote workers were optional.
 
-Issue https://github.com/streamarr/streamarr-server/issues/248[#248] proposed restoring a Maven reactor to exclude authentication, persistence, and web code from the worker jar, with a repository split deferred until the wire contract stabilized.
-Three dependencies complicate that split.
-The server's local execution path and the worker share the FFmpeg command builder, process manager, and capability detection.
-The server's remote playback and recovery tests construct the real worker in-process.
-Both sides generate stubs from one proto file.
+Issue https://github.com/streamarr/streamarr-server/issues/248[streamarr/streamarr-server#248] proposed a Maven reactor to keep server code out of the worker jar.
+A clean split was hard, because the server's local execution path and the worker shared the FFmpeg engine.
+The server's tests also constructed the real worker inside the server's own process.
 
-The goal is an independently deployable and scalable worker in its own repository.
-Moving all FFmpeg execution to workers removes the server's dependency on the engine.
-The two repositories can then share the Protobuf contract without publishing a shared engine artifact or maintaining a Maven reactor.
+Streamarr wants a worker that deploys and scales on its own.
+When every FFmpeg process runs on a worker, the server no longer needs the engine.
+The two repositories then share only the Protobuf contract.
 
 == Decision
 
-Run the transcode worker as a separate service in the `streamarr/streamarr-transcode-worker` repository, published as the `streamarr/streamarr-transcode-worker` image.
-The server executes no FFmpeg.
+The transcode worker is a separate service.
+The worker lives in its own repository, `streamarr/streamarr-transcode-worker`, and ships as its own image.
+The server runs no FFmpeg and no ffprobe.
+
+image::diagrams/0033-worker-boundary.png[The server publishes the contract, workers dial out to the server, and both read the same media tree]
 
 === Execution
 
-Transcoding and probing both run on workers.
-Remove the server's local transcode executor, engine wiring, FFmpeg health indicator, and `streaming.remote.enabled` switch.
-Retain `TranscodeExecutorHealthIndicator` to report worker connectivity.
-It reports `DOWN` when no workers are connected and continues to affect `/actuator/health`.
+Workers run every transcode, every remux and every probe.
 Every HLS playback needs a worker, including compatible media that FFmpeg remuxes into HLS (link:0007-transcode-first-with-smart-remux.adoc[ADR 0007]).
-Direct play, which link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045] adds later, needs no worker.
+Direct play needs no worker, because the server sends the source file itself (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
 
-The file-processing pipeline requests probes over the worker session, outside the playback path, as defined in link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032].
-The worker resolves the source through the same `MediaSourceRef` and mount mapping used for transcoding.
-It advertises probe support at registration, and the server sends probe requests only to workers advertising that capability.
-Probe capabilities identify the result versions the worker can produce.
-A worker that advertises probing validates its configured probe executable before registration.
-The server requests a supported `probe_version` and accepts a result only for the version requested by the task claim.
+The server requests probes over the worker session, outside the playback path (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+The server sends a probe only to a worker that advertised probe support when the worker registered.
 A worker without probe support can still transcode.
+
+The server's aggregate health reports worker connectivity.
+Server liveness and readiness exclude worker availability.
+The server stays reachable with zero workers, so that workers can establish sessions.
 
 === Media access
 
-Source media resides on filesystem storage supplied by the deployment.
-The server and eligible workers mount the same media tree through their configured source namespace mappings.
+The deployment supplies the source media on filesystem storage.
+The server and every eligible worker mount the same media tree through their source namespace mappings.
 Local mount paths may differ.
+Workers mount the source media read-only.
+Several nodes need storage that every eligible worker node can read at once.
+The worker runs FFmpeg in a sandbox limited to the media root (link:0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc[ADR 0076]).
 
-Multi-node installations require storage that supports concurrent reads from every eligible worker node.
-Workers mount source media read-only.
-Each worker uses separate writable storage for temporary transcode output.
-
-[[decision-ffmpeg-sandbox]]
-==== FFmpeg runs in a sandbox limited to the media root
-
-The worker refuses a source path that holds a soft link below its media root, as the server refuses one for direct play (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc#decision-no-soft-links[ADR 0045]).
-The media root is the folder that the worker's source namespace mapping names.
-
-On Linux, the worker runs every FFmpeg process under Landlock, the kernel's sandbox for unprivileged processes.
-Landlock lets FFmpeg read the media root and the system files that FFmpeg needs, such as its libraries and fonts.
-Landlock lets FFmpeg open the GPU devices that its decoders and encoders need for reading and writing, such as `/dev/dri` and NVIDIA's device nodes.
-Landlock lets FFmpeg write regular files only in the worker's temporary folder.
-A worker whose kernel lacks Landlock refuses to start, and its health check reports why.
-Linux added Landlock in 5.13, and a container profile can also block it.
-A macOS worker (https://github.com/streamarr/streamarr-transcode-worker/issues/54[streamarr/streamarr-transcode-worker#54]) runs FFmpeg inside Seatbelt, macOS's sandbox, limited to the media and temporary folders.
-A future native Windows worker serves each source file to FFmpeg over a local address instead of a sandbox.
-
-*Why:* FFmpeg opens the source by its name.
-The worker's own check cannot stop a soft link that someone swaps in between that check and FFmpeg's open.
-A sandbox makes the kernel refuse every file outside the media root, whatever path FFmpeg opens.
-A worker that started without the sandbox would lose that protection without anyone noticing, so it refuses to start instead.
-
-The deployment chooses the storage backend.
-Worker scaling remains bounded by available storage and network throughput.
-Node-local media restricts worker placement to nodes where that media is available.
-
-=== Health checks
-
-Workers expose liveness and readiness through the standard gRPC health-checking protocol on a dedicated port.
-The health service uses plaintext and separate service names for liveness and readiness.
-Kubernetes probes reach this port on the worker's Pod IP.
-The port serves only health checks.
-The server never dials it for worker control or health checks.
-Readiness requires successful initialization and an active session accepted by the server.
-A worker remains ready while all execution slots are occupied.
-Liveness checks local process health.
-It does not depend on server connectivity.
-The Kubernetes worker Deployment configures both probes.
-The server continues to assign jobs through the worker session using advertised capabilities and available slots.
-Kubernetes readiness does not control job dispatch.
-
-Server liveness and readiness remain independent of worker availability.
-The server Deployment uses `/actuator/health/liveness` for startup and liveness probes and `/actuator/health/readiness` for readiness probes.
-Neither group includes `TranscodeExecutorHealthIndicator`.
-Configuration tests preserve this exclusion, which Spring Boot's default group membership provides today.
-The server's Service must remain reachable so workers can establish sessions when no workers are connected.
-
-=== Kubernetes installations
+=== Deployment
 
 Kubernetes installations run workers in a separate Deployment.
-Worker pods connect to the server's Service over mutual TLS, including when they run on the same node as the server.
-Worker replicas scale independently of the server and have their own resource requests and node placement.
-The server Deployment runs one replica, as defined in link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018].
-It uses stop-before-start replacement (`Recreate`), as required by link:0027-library-operations-are-durable-jobs.adoc[ADR 0027].
-Multiple server replicas remain deferred.
+Worker replicas scale and place themselves independently of the server.
+The server Deployment runs one replica (ADR 0018) and stops the old server before it starts the new one (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
+A small installation may run one colocated worker beside the server, such as a sidecar in the server's Pod.
+link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] decides the worker's runtime, health probes and transport security.
 
-A colocated worker may run as a sidecar for small installations.
-It shares the server's Pod and uses the localhost listener.
-This arrangement couples its replica count and node placement to the server.
+=== Contract ownership
 
-=== Listener configuration
+The server repository owns the worker contract's proto file, checks the proto with Buf and publishes the contract to the Buf Schema Registry.
+The worker consumes the generated Java SDK and keeps no copy of the proto.
+Neither repository publishes a shared engine artifact, and neither repository builds a Maven reactor.
+link:0075-worker-contract-changes-stay-wire-compatible.adoc[ADR 0075] decides how the contract changes and how a new operation rolls out.
 
-The localhost and mutual-TLS worker-session listeners each require explicit enablement.
-The default Compose configuration enables the localhost listener.
-The Kubernetes example enables only the mutual-TLS listener.
-Enabling mutual TLS requires an externally issued certificate, private key, and trust bundle.
-The server refuses to start if neither worker-session listener is enabled.
-The `dev` profile enables the localhost listener.
+=== Tests and build assets
 
-Worker-session listener ports and the worker health port are configurable.
-Tests may request port `0` and retrieve the bound port after startup.
-Shared configuration for full application tests enables the localhost listener on an ephemeral port.
-Narrow test contexts that omit listener configuration do not start a listener.
-
-=== Colocated installations
-
-Colocated workers share the server's network namespace.
-Docker Compose uses `network_mode: service:<server>`.
-The optional Kubernetes sidecar shares the server's Pod.
-The colocated worker uses a localhost worker connection: plaintext gRPC to the server at `127.0.0.1`.
-The worker reads its id from the environment.
-The listener requires no credential and trusts callers that can reach it within the server's network namespace.
-The bind address is fixed and non-configurable.
-An integration test verifies that the listener binds only to `127.0.0.1` and is unreachable through the server's other network interfaces.
-A caller presenting an existing worker id replaces that worker's connection and abandons its jobs, so the localhost restriction is part of the trust boundary.
-Tests reach the localhost listener from the test JVM through the contract stubs.
-Container-based tests use the mutual-TLS listener.
-Workers outside the server's network namespace use mutual TLS with externally issued identities, as decided in ADR 0018.
-
-=== Contract ownership and rollout
-
-The server repository owns the proto file and keeps the Buf lint and breaking-change checks.
-On merge to main, the server repository publishes the module to the Buf Schema Registry as `buf.build/streamarr-org/transcode`.
-The worker consumes it as a module dependency or generated Java SDK, without keeping a copy of the proto.
-
-[[decision-wire-compatible]]
-Contract changes stay compatible on the wire.
-The breaking-change check uses Buf's `WIRE_JSON` rules.
-These rules reject a changed field type, a changed JSON name, and a removed field whose number and name are not reserved.
-A change may remove a field when the contract reserves the field's number and name.
-No later field can then reuse them.
-A worker built against an older contract reads a removed field as its default value.
-A removed field can break the worker's generated code.
-The worker's build finds that break when the worker moves its SDK version pin.
-The change that moves the pin also removes the worker's use of the field.
-The server deploys support for each contract change before workers are upgraded.
-The server dispatches a new operation only after a worker advertises support for it.
-This capability check applies to every new operation: schema compatibility alone does not establish that a worker implements a command.
-Today's worker logs unknown commands without replying.
-
-=== Tests cross the boundary through images
-
-The server's remote playback and recovery tests use Testcontainers to run the published worker image, pinned to an immutable version tag.
-They connect over the mutual-TLS listener using test-issued certificates.
-A scripted `ffmpeg` mounted into the container injects faults at specific segments.
-Tests select the script through the worker's existing FFmpeg path environment variable.
-The worker's own tests run against a scripted fake control plane built from the contract stubs.
-
-=== Repository split
-
-Move the FFmpeg buildpack, lock, notices, and smoke tests defined in link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029] together into the worker repository.
-Hardware acceleration examples and device passthrough target the worker.
-Preserve the worker's history with `git filter-repo`.
-The worker remains a plain Java process.
-Adopt a framework only when the implementation requires one.
-
-=== Implementation order
-
-The localhost listener, worker health checks, and repository and registry setup can proceed alongside ADR 0032.
-Probe relocation depends on ADR 0032 being complete.
-
-. Implement ADR 0032.
-. Add the localhost listener and probe operation, then remove local execution while the worker is still in the server repository.
-. Add worker health endpoints and configure the Kubernetes probes.
-. Publish the worker contract to the Buf Schema Registry after its organization, module, and publication credentials are configured.
-. Move the packages in a structural change while the worker is still in the server repository.
-. Populate the worker repository with preserved history, its build, CI, and tests against a fake control plane.
-Move the FFmpeg buildpack, lock, notices, and smoke tests together.
-. Publish the first worker image.
-. Update server tests and deployment examples to use the published worker image, then remove the relocated code and build assets from the server repository.
-
-Issue https://github.com/streamarr/streamarr-server/issues/248[streamarr/streamarr-server#248] is closed as superseded.
-Epic https://github.com/streamarr/streamarr-server/issues/338[streamarr/streamarr-server#338] completed the repository split.
+The server's playback and recovery tests run the published worker image with a scripted FFmpeg.
+The worker's tests run against a scripted control plane built from the contract stubs.
+The FFmpeg buildpack, runtime lock, notices and smoke tests live in the worker repository (link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029]).
 
 Explicitly deferred:
 
-* Direct access to object-storage backends, including S3-compatible services.
-Issue https://github.com/streamarr/streamarr-server/issues/77[#77] explores Apache OpenDAL as a possible implementation.
-* A worker-free delivery path for compatible media, such as serving the file as-is.
-link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045] later takes this up as direct play.
-* Multiple control-plane replicas, as already deferred in ADR 0018.
-* Worker-to-client or object-store segment delivery.
-* An in-process worker mode inside the server.
-* Making aggregate health independent of worker availability.
+* Direct access to object storage, such as S3-compatible services (https://github.com/streamarr/streamarr-server/issues/77[streamarr/streamarr-server#77]).
+* Multiple control-plane replicas, as ADR 0018 already defers.
+* Segment delivery from a worker straight to a client or to an object store.
+* A worker mode that runs inside the server's process.
+* Aggregate health that ignores worker availability.
 
 == Consequences
 
 * A single-node installation runs two processes.
 The default Compose file includes a colocated worker.
-The Kubernetes example uses a separate worker Deployment.
 Local development needs a running worker for playback and scans.
-That worker runs in a container, or natively on macOS under link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029].
-* All installations use the same worker execution path, so single-node use also exercises remote dispatch and recovery.
-* Landlock keeps FFmpeg inside the media root, but it does not stop FFmpeg from following a soft link to another file inside that root.
-Someone who can write to the library can still swap in such a link after the worker's check.
-FFmpeg then reads a different file from the same media root.
-A media root that holds files which some viewers may not see is exposed to that swap.
-* A Linux worker needs a kernel with Landlock, and its container profile must allow Landlock.
-Docker Desktop on Windows runs containers on Microsoft's WSL2 kernel, which enables Landlock.
-Whether Docker's default seccomp profile allows the Landlock system calls is not yet checked.
-* Changes to FFmpeg handling are released with the worker.
-* Cross-repository changes require coordinating contract publication, capability support, and the worker image used by server tests.
-* The server's in-process worker tests become container tests, and a scripted `ffmpeg` replaces the fake process manager.
-* A worker must implement and advertise a new operation before the server dispatches it.
-Probing is the first such operation.
-* This ADR supersedes ADR 0018's local execution decision (one engine, two execution adapters), optional distributed transcoding, and single image with separate process types.
-It also narrows ADR 0018's no-inbound-port statement to allow a worker port solely for orchestrator health checks.
-ADR 0018's live playback authority, outbound worker sessions, `MediaSourceRef`, and contract rules remain in force.
-ADR 0035 decides how those sessions are secured.
+* Single-node installations also exercise remote dispatch and recovery.
+* The worker image releases every change to FFmpeg handling.
+* A change that crosses the boundary needs a contract publication, worker support and a new worker image for the server's tests.
+* ADR 0018 keeps live playback authority and outbound worker sessions.
+ADR 0033 replaces ADR 0018's local execution path and single image.
 * link:0004-processbuilder-over-jni.adoc[ADR 0004]'s single image with and without GPU now describes the worker image.
-* link:0020-tmdb-reachability-does-not-gate-aggregate-health.adoc[ADR 0020]'s aggregate-health deferral now concerns worker connectivity through `TranscodeExecutorHealthIndicator`.
-The local FFmpeg contributor is removed, while worker connectivity continues to affect aggregate health.
 
 == Rejected Alternatives
 
-* Running FFmpeg without a sandbox and relying on the worker's own path check leaves the window between that check and FFmpeg's open.
-* Starting a worker without Landlock, with a warning, lets the protection vanish on an old kernel or under a strict container profile.
-
-* A Maven reactor in the server repository, as issue https://github.com/streamarr/streamarr-server/issues/248[#248] proposed — separates the jars but retains a shared engine that would need its own publication process after a repository split.
-* Publishing the engine and contract as Maven artifacts on Maven Central, GitHub Packages, or JitPack — adds artifact publication and dependency coordination.
-Only the worker needs the engine.
-The contract is published through Buf.
-* Copying the proto into the worker repository with a drift check — requires synchronizing two copies when both repositories can use the published module.
-* A separate proto repository — adds a repository and release workflow for a contract owned by one server.
-* Keeping the engine in both repositories — requires duplicating FFmpeg command and process-management changes.
-* Server-issued identities for the colocated worker — requires certificate issuance inside the application, contrary to ADR 0018's decision to use external issuers.
-* A pre-shared token or other credential on the localhost listener — adds secret provisioning and rotation to an installation that explicitly trusts callers with access to that listener.
-* Probing on the playback path — adds a worker round trip and process startup to every playback start while leaving library scans without probe data.
-* A configurable bind address for the plaintext listener — an externally reachable listener with no credential lets any caller register as a worker or replace one, and tests do not need it.
-* Additive-only contract changes, checked with Buf's `FILE` rules — these rules reject every removed field, even one whose number and name are reserved.
-A retired field would then stay in the contract as a deprecated field that no server sets and no worker reads.
-The `FILE` rules also protect the source code generated from the contract.
-Only the worker uses that code, and its build already finds such a break when it moves its SDK version pin.
-* Relying on additive schemas alone for rollout — older workers can decode envelopes containing new commands without implementing those commands or returning a result.
-* Keeping ffprobe in the server — requires the FFmpeg buildpack and runtime pin in both repositories.
-* Publishing the worker as a Maven artifact for in-process server tests — adds a publication workflow solely for tests when the worker image already provides a deployable artifact.
+* A Maven reactor in the server repository — the reactor separates the jars but keeps a shared engine that a later split would have to publish.
+* Publishing the engine and contract as Maven artifacts — only the worker needs the engine, and Buf already publishes the contract.
+* Copying the proto into the worker repository with a drift check — two copies need synchronizing when both repositories can use the published module.
+* A separate proto repository — the extra repository and release workflow serve a contract that one server owns.
+* Keeping the engine in both repositories — every FFmpeg command and process change would land twice.
+* Keeping ffprobe in the server — both repositories would need the FFmpeg buildpack and runtime pin.
+* Probing on the playback path — every playback start would wait for a worker round trip, and scans would have no probe data.
 
 == References
 
-* link:0004-processbuilder-over-jni.adoc[ADR 0004: ProcessBuilder + FFmpeg Over JNI Bindings]
-* link:0007-transcode-first-with-smart-remux.adoc[ADR 0007: Transcode-First With Smart Remux]
 * link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers]
-* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019: Recoverable Just-In-Time HLS Segment Delivery]
-* link:0020-tmdb-reachability-does-not-gate-aggregate-health.adoc[ADR 0020: TMDB Reachability Does Not Gate Aggregate Health]
-* link:0027-library-operations-are-durable-jobs.adoc[ADR 0027: Library Operations Are Durable Jobs; a Restart Runs Them Again, and a Stop Leaves the Library Usable]
-* link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029: Pin Jellyfin FFmpeg Releases and Resolve Updates Before Building]
-* link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032: Media File Probe Results Are Persisted and Playback Reads Them]
-* https://github.com/streamarr/streamarr-server/issues/77[Issue #77: Remote media storage support via LibraryBackend and Apache OpenDAL]
-* https://github.com/streamarr/streamarr-server/issues/248[Issue #248: Restore Maven reactor]
+* link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035: The Worker Uses Spring Boot and Delegates Distributed Transport Security to the Mesh]
+* link:0075-worker-contract-changes-stay-wire-compatible.adoc[ADR 0075: Worker Contract Changes Stay Wire-Compatible]
+* link:0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc[ADR 0076: The Worker Runs FFmpeg in a Kernel Sandbox]
 * https://github.com/streamarr/streamarr-transcode-worker[streamarr-transcode-worker repository]
 * https://buf.build/docs/bsr/[Buf Schema Registry]
-* https://buf.build/docs/bsr/generated-sdks/maven/[Buf generated SDKs for Maven]
-* https://protobuf.dev/programming-guides/proto3/#updating[Protobuf: updating a message type]
-* https://buf.build/docs/breaking/rules/[Buf: breaking change rules and categories]
-* https://github.com/grpc/grpc/blob/master/doc/health-checking.md[gRPC Health Checking Protocol]
-* https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes/[Kubernetes: Configure Liveness, Readiness and Startup Probes]

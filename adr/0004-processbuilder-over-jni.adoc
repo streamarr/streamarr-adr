@@ -4,22 +4,73 @@
 
 Accepted
 
-NOTE: Since link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033], only the transcode worker runs FFmpeg.
-The server image ships no FFmpeg, and the single-image consequence below describes the worker image.
-
 == Context
 
-HLS video transcoding requires FFmpeg. Options include JNI/JavaCPP bindings (in-process), Java FFM API (Foreign Function & Memory), or subprocess via ProcessBuilder.
+Streamarr needs FFmpeg to produce HLS video and ffprobe to probe media files.
+Since link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033], only the transcode worker runs FFmpeg and ffprobe.
+The server image ships no FFmpeg.
+
+A Java program can use FFmpeg in three ways.
+JNI or JavaCPP bindings load FFmpeg's libraries into the JVM.
+The Java Foreign Function and Memory (FFM) API also calls FFmpeg's libraries inside the JVM.
+A child process runs the FFmpeg command-line tools beside the JVM.
+
+FFmpeg's libraries are native code.
+A crash, a memory error or a hang in native code takes down the process that loaded the code.
+A worker runs several job attempts at once, and each job attempt has its own FFmpeg process.
+The server stops and starts job attempts often.
+For example, a relocation stops the running job attempt and starts a new job attempt at the requested media segment (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]).
 
 == Decision
 
-Use ProcessBuilder to run FFmpeg as a subprocess.
+The transcode worker runs FFmpeg and ffprobe as child processes that the worker starts through Java's process API.
+The worker talks to each child process only through command-line arguments, the standard input, output and error streams, and the exit status.
+The worker never loads FFmpeg's libraries into the JVM through JNI or JavaCPP bindings.
+The worker never transcodes through the FFM API either.
+
+The worker owns the whole lifecycle of each child process.
+Every child process that the worker starts, the worker also stops.
+
+FFmpeg ships beside the Java build, not inside the Java build.
+The Java build carries no native library.
+The worker image installs FFmpeg as a separate runtime.
+
+image::diagrams/0004-child-process-boundary.png[The worker JVM starts FFmpeg and ffprobe as child processes and exchanges only arguments, standard streams and exit status with them. FFmpeg's libraries never load into the JVM.]
+
+Explicitly deferred:
+
+* Probing inside the JVM through the FFM API and FFmpeg's demuxing library.
+  Until a later decision, ffprobe runs as a child process like FFmpeg.
 
 == Consequences
 
-* Full control over FFmpeg process lifecycle (critical for seek = kill + restart)
-* No native library dependencies in the Java build -- FFmpeg installed on the host/container
-* Virtual threads pair well with ProcessBuilder blocking I/O
-* Graceful shutdown: write `q` to stdin, wait, then `destroyForcibly()` as fallback
-* Single Docker image works with and without GPU -- runtime detection
-* Future option: Java FFM API for auxiliary tasks like media probing via libavformat
+* A crash or a hang in FFmpeg ends one child process, not the worker.
+  The worker reports the failed job attempt and keeps its session and its other job attempts.
+* A relocation or a stop ends one child process and can start another.
+  The worker first asks FFmpeg to quit, and kills FFmpeg when FFmpeg does not exit in time.
+  Starting a process costs time on every job attempt, and Streamarr accepts that cost.
+* Each child process can run inside its own sandbox.
+  ADR 0033 confines every FFmpeg process to the media root.
+* All data crosses a process boundary as bytes.
+  FFmpeg writes its media output to its standard output, and the worker reads that output from a pipe (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+  ffprobe writes its report to its standard output.
+  The worker cannot reach FFmpeg's internal state during a job attempt.
+* Each blocking read from a child process holds a thread.
+  Virtual threads make those reads cheap.
+* The FFmpeg runtime changes without a change to the Java build.
+  link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029] and link:0057-the-worker-runs-ffmpeg-built-from-streamarrs-fork-of-the-pinned-build.adoc[ADR 0057] decide which FFmpeg build the worker image installs.
+* One worker image serves hosts with and without a GPU.
+  The worker asks its FFmpeg build at startup which hardware encoders the host can run.
+
+== Rejected Alternatives
+
+* JNI or JavaCPP bindings to FFmpeg's libraries — a native crash would end the worker and every job attempt on it, and the Java build would carry native libraries for each platform.
+* FFM API calls into FFmpeg's libraries for transcoding — FFmpeg's native code would still share the JVM's process, and Java code would manage FFmpeg's memory and threads.
+
+== References
+
+* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019: Recoverable Just-In-Time HLS Segment Delivery]
+* link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029: the pinned upstream FFmpeg build and its lock]
+* link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033: The Transcode Worker Is a Separate Service and Repository, and the Server Runs No FFmpeg]
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037: The Worker Delivers Fragmented MP4 Segments From FFmpeg's Standard Output, and HLS Media Segments Are fMP4 Only]
+* link:0057-the-worker-runs-ffmpeg-built-from-streamarrs-fork-of-the-pinned-build.adoc[ADR 0057: The Worker Runs FFmpeg Built from Streamarr's Fork of the Pinned Build]

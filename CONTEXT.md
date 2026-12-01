@@ -134,6 +134,12 @@ The standard picture format that a player could use without the advanced HDR inf
 It is SDR, PQ, HLG, none, or unspecified, and it does not promise that a device can play the source bytes unchanged.
 _Avoid_: base layer (a Dolby Vision layer, not a picture format), HDR10 (PQ with static metadata, a narrower fact), fallback, SDR fallback
 
+**Assumed source matrix**:
+The matrix, BT.709 or BT.601, with which an encode that does not tone-map reads a video stream that names no matrix.
+The server chooses it from the width and height that the probe result stores for the stream, and sends it in the transcode job.
+An H.264 copy of such a stream names it, through a bitstream rewrite (ADR 0013).
+_Avoid_: guessed color space, default matrix, untagged matrix
+
 **Codec family**:
 The video coding standard of a video stream, such as H.264, HEVC or AV1, without the stream's codec profile, level or codec string.
 The probe reads a video stream's codec family from the codec name that ffprobe reports for the stream.
@@ -258,7 +264,7 @@ How the client reached the server for a playback session, as the client attests 
 _Avoid_: home, away, at home (ADR 0050's earlier wording), network class, location
 
 **Upload budget**:
-The optional share of the server's internet upload that counted stream sessions may use together: 80% of the upload speed that a ServerAdmin enters, off until one is entered. A stream session counts at the average bitrate of the variant that its player last requested, unless its network route is `LOCAL_NETWORK` or it is suspended. When the server serves a multivariant playlist, the budget leaves out the variants that would take the counted stream sessions over the share and always keeps the lowest. It never refuses playback, changes a direct play or turns a copy into an encode (ADR 0050).
+The optional share of the server's internet upload that counted stream sessions may use together: 80% of the upload speed that a ServerAdmin enters, off until one is entered. A stream session counts at the average bitrate of the variant that its player last requested, unless its network route is `LOCAL_NETWORK` or it is suspended. When the server serves a multivariant playlist, the budget leaves out the variants that would take the counted stream sessions over the share and always keeps the lowest. It never refuses playback and never changes a direct play. It turns a copy into an encode in one case only. In Auto, a new stream session's copy that the playlist lists alone and that does not fit the share plays as an encode instead, whatever the copy's range. The copy still plays over the share when no encode can start. A copy in Original always plays (ADR 0050). A stream session that replaces another after a lower variant beside the copy fails follows the same rule, and its encode leaves the failed lower variant's encode out (ADR 0013).
 _Avoid_: bandwidth limit, bandwidth cap, upload limit (the worker's segment upload limit), quota, throttle
 
 **Language override**:
@@ -309,7 +315,7 @@ Under fragmented MP4 delivery, the initialization segment describes it on its ow
 _Avoid_: actual output, transcoded output
 
 **Bitstream rewrite**:
-A change that the worker makes to a copied video stream without decoding it, such as stripping Dolby Vision or HDR10+, converting Dolby Vision profile 7 to profile 8.1, or normalizing the Dolby Vision configuration record.
+A change that the worker makes to a copied video stream without decoding it, such as stripping Dolby Vision or HDR10+, converting Dolby Vision profile 7 to profile 8.1, normalizing the Dolby Vision configuration record, or naming the assumed source matrix.
 The decision lists every bitstream rewrite of a stream copy, and the worker applies exactly the listed rewrites to the fragmented MP4 that FFmpeg writes.
 A stream copy passes the source video through unchanged apart from its listed bitstream rewrites (ADR 0036).
 _Avoid_: bitstream filter (an FFmpeg component), transform, conversion (unqualified), remux
@@ -507,15 +513,15 @@ A planned restart of the requested variant's job at the media segment that a pla
 _Avoid_: seek (the player's action), restart (unqualified), recovery
 
 **Format attempt**:
-One output format that the server chooses within a playback session. Each format attempt has its own stream session. An HLS format attempt also has its own initialization segment. The initial format is the first attempt. Each Auto recovery after a format error counts as one format attempt against the playback session's format-attempt budget. In Original, the HLS format attempt that follows a format error on a direct-played file also counts against that budget (ADR 0045). The encode that follows a format error during an HLS copy in Original or in a fixed quality also counts against that budget, and so does the copy with Dolby Vision stripped that follows a failed Dolby Vision copy. In Original, the playback choice is Auto during that encode (ADR 0052).
+One output format that the server chooses within a playback session. Each format attempt has its own stream session. An HLS format attempt also has its own initialization segment. The initial format is the first attempt. Each Auto recovery after a format error counts as one format attempt against the playback session's format-attempt budget. A failure that the server attributes to an encoded lower variant beside a copy in Auto counts no format attempt. A new stream session that lists the copy alone then replaces the stream session, and the copy plays on while it fits the upload budget (ADR 0013). In Original, the HLS format attempt that follows a format error on a direct-played file also counts against that budget (ADR 0045). The encode that follows a format error during an HLS copy in Original or in a fixed quality also counts against that budget, and so does the copy with Dolby Vision stripped that follows a failed Dolby Vision copy. In Original, the playback choice is Auto during that encode (ADR 0052).
 _Avoid_: fallback stream, replacement (unqualified)
 
 **Encoder backend**:
-An encoder that a worker runs for a codec family, together with whether it is hardware or software. A worker can run a hardware and a software backend for the same codec family, so the variants of one codec family can come from two backends at once (ADR 0044). When a connected worker has a hardware backend for the chosen codec family, the server dispatches each variant to a worker with that hardware backend first, and to a software backend only when the headroom model predicts that no such worker's hardware backend has headroom left (ADR 0009, ADR 0044). Every replacement attempt for a variant must use the backend of the job attempt that produced the variant's initialization segment (ADR 0037). When a hardware backend fails during a stream, playback continues on a new variant from the software backend of the same codec family on any worker with room, the failed worker first, and the worker stops offering the failed backend, and decodes in software, until the backend and the hardware decoder pass their checks again (ADR 0044).
+An encoder that a worker runs for a codec family, together with whether it is hardware or software. A worker can run a hardware and a software backend for the same codec family, so the variants of one codec family can come from two backends at once (ADR 0044). When a connected worker has a hardware backend for the chosen codec family, the server dispatches each variant to a worker with that hardware backend first. The server dispatches the variant to a software backend when no worker whose hardware backend lists everything that the encode's output needs, such as its range, its bit depth or the reshape of Dolby Vision into PQ, can take the variant (ADR 0009, ADR 0013). A worker can take it while it has a free playback slot, and once the headroom model decides, while the model predicts that its hardware backend has headroom left (ADR 0044). The frame rate decides first. Once the headroom model decides, at the same frame rate, every encode that keeps the speed floor comes before every encode that falls below it. A PQ or HLG encode on a software backend that the model predicts falls below the speed floor therefore gives way to every SDR encode at the same frame rate that keeps it, on a hardware or a software backend (ADR 0013, ADR 0044). Every replacement attempt for a variant must use the backend of the job attempt that produced the variant's initialization segment (ADR 0037). When a hardware backend fails during a stream, playback continues on a new variant from the software backend of the same codec family on any worker with room, the failed worker first (ADR 0044). The new variant keeps the failed encode's range and bit depth (ADR 0013). A 10-bit SDR encode continues in 8 bits when no software backend can keep its 10 bits and a capability entry of the client accepts the 8-bit encode. When no software backend can continue a PQ or HLG encode in its range, Auto changes format within its format-attempt budget, and a fixed quality ends (ADR 0013). An encoded lower variant beside a copy in Auto gets no software continuation. After the hardware backend of the lower variant that the player requests fails, a new stream session that lists the copy alone replaces the stream session (ADR 0013). A lower variant that the player has left only stops (ADR 0044). After a hardware backend fails or refuses the encode of the variant that the player requests, no later format attempt of the playback session encodes that codec family on a hardware backend (ADR 0009, ADR 0013). The worker stops offering the failed backend, and decodes in software, until the backend and the hardware decoder pass their checks again (ADR 0044).
 _Avoid_: encoder capability, codec
 
 **Completed attempt**:
-A job attempt completes when FFmpeg has exited cleanly, the producer has read all output, and the server has acknowledged every delivered segment. The attempt must still be active when all three conditions hold. The server must still handle requests for any advertised segment that the attempt did not produce.
+An active job attempt whose delivered segments the server has accepted, after either clean source exhaustion or planned completion at the advertised end (ADR 0037, ADR 0064). Planned completion establishes no end of the source; a source-exhausted attempt can leave advertised segments for the server to recover.
 _Avoid_: finished, done, success
 
 ### Encoding load
@@ -565,8 +571,12 @@ A probe that no playback request waits for, such as one a scan requested. It use
 _Avoid_: scan probe, low-priority probe
 
 **Keyframe packet scan**:
-A probe that finds keyframe positions by scanning every packet of the chosen video stream. It uses its own capacity, which is 0 while the worker runs any job attempt, and runs at the lowest CPU priority.
+A probe that finds keyframe positions by scanning every packet of the chosen video stream. From probe version 9, it also reads where the chosen video stream and each audio stream ends (ADR 0032). It uses its own capacity, which is 0 while the worker runs any job attempt, and runs at the lowest CPU priority.
 _Avoid_: packet scan (unqualified), keyframe probe
+
+**Media end**:
+Where playback of a stream session ends. For multiplexed HLS copying a selected audio track with a header or scanned end, it is the end of the segment containing that track’s last audio, fixed across format recovery (ADR 0064); otherwise it is the latest scanned end of the delivered streams, with the container-duration fallback described by ADR 0037. An HLS stream session whose variants multiplex the audio delivers one audio track. An HLS stream session with audio renditions delivers every audio track that has a rendition (ADR 0043). A direct-play stream session delivers every audio track of the file. Outside the copied-audio rule, the media end is the container's duration until a scan has read each of those ends. Every variant and every audio rendition of the stream session advertises the media end, and watch progress is measured against the media end (ADR 0037). Once a timeline report of a direct-play stream session names the audio track that plays, watch progress is measured against the later end of the video and of that track (ADR 0045).
+_Avoid_: real end, scanned video end, true duration
 
 **Bitrate scan**:
 A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. It uses the keyframe packet scan capacity, after any keyframe packet scan, and runs at the lowest CPU priority (ADR 0054).

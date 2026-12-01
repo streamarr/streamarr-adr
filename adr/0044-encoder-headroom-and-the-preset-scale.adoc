@@ -33,6 +33,25 @@ Producers that run well ahead of their viewers pause while a seek's first segmen
 Producers that run far ahead of their viewers are held back until a viewer nears their output (<<decision-hold-back>>).
 
 A further amendment gives the keyframe-verified NVENC encoders, `h264_nvenc` and `hevc_nvenc`, a column in the preset scale (<<decision-preset-scale>>).
+An amendment of 2026-11-13 makes preset `9` Automatic for libsvtav1, with presets `10` and `11` as its choices under load (<<decision-preset-setting>>).
+It follows a measurement of libsvtav1's speed and seek waits at those three presets (<<evidence-svt-av1-presets>>).
+No pull request builds that amendment yet.
+
+NOTE: link:0013-stream-decision-architecture.adoc#hardware-failure-range[ADR 0013] decides that the software continuation after a hardware encoder failure keeps the range and the bit depth of the failed encode.
+An edit of 2026-11-11 states that rule in <<decision-hardware-failure>>, which said only that the variant continues on the software encoder of the same codec family or the stream session fails.
+Draft https://github.com/streamarr/streamarr-server/pull/913[streamarr/streamarr-server#913] builds the rule.
+An edit of 2026-11-12 adds that no later format attempt of the playback session encodes that codec family on a hardware encoder, and that the server refuses the software continuation for lack of capacity when no worker has a software encoder of the codec family (link:0013-stream-decision-architecture.adoc#failed-hardware-encoder[ADR 0013]).
+Draft streamarr/streamarr-server#913 builds those rules too.
+The edit of 2026-11-11 names one exception, which draft https://github.com/streamarr/streamarr-server/pull/759[streamarr/streamarr-server#759] builds: an encoded lower variant beside a copy in Auto gets no software continuation, and the hardware encoder failure of the lower variant that the player requests withdraws the lower variants (link:0013-stream-decision-architecture.adoc#lower-variant-failure[ADR 0013]).
+An edit of 2026-11-13 makes the withdrawal a new stream session that lists the copy alone in place of the stream session.
+
+An edit of 2026-11-13 lets the headroom model decide whether a PQ or HLG encode on a software encoder comes before the SDR encode of a hardware AV1 or HEVC encoder (<<decision-headroom-decides-encodes>>).
+A later edit of the same day lets such a software encode that falls behind the player give way to every SDR encode that keeps up, whichever encoder makes the SDR encode.
+To keep one order, at the same frame rate, every encode that keeps up then comes before every encode that falls behind (link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013]).
+The same prediction decides whether a lower variant on a software encoder is listed beside a copy (link:0013-stream-decision-architecture.adoc#lower-variant-range[ADR 0013]).
+The rule takes effect only after https://github.com/streamarr/streamarr-server/pull/828[streamarr/streamarr-server#828] and a later pull request merge, and only with validated constants.
+The same edit charges a reshape of Dolby Vision into PQ without a tone map to the tone-mapping term, because the model now predicts the speed of PQ encodes of such sources (<<decision-headroom-model>>).
+streamarr/streamarr-server#828 builds the prediction, and the later pull request lets the prediction choose the encode.
 
 == Context
 
@@ -108,7 +127,9 @@ The encoder and its preset select `a`.
 * The decode term is a decoder constant `d` × the source pixel rate.
 The source's codec and whether the job attempt decodes in hardware together select `d`.
 * The tone-mapping term is the cost of tone mapping.
-The tone-mapping term applies only when the job attempt tone-maps.
+The tone-mapping term applies when the job attempt tone-maps.
+It also applies when the job attempt reshapes a Dolby Vision source into PQ without a tone map (link:0013-stream-decision-architecture.adoc[ADR 0013]).
+Such a reshape is a tone-mapping chain of its own, with its own tone-mapping constant.
 
 Every variant's job decodes the source in its own FFmpeg process.
 Each job attempt's cost therefore includes its own decode term.
@@ -374,6 +395,17 @@ A shortfall of encoder headroom never keeps a requested variant from starting.
 Only a worker that cannot run the variant's job, or a worker's memory budget, keeps a requested variant from starting on that worker.
 The headroom model decides which extra variants run.
 The headroom model also decides which encoder backend each new variant uses (<<decision-hardware-first>>).
+The headroom model also decides which encodes keep up with the player in link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013]'s order of encodes.
+An encode on a software encoder keeps up when the model predicts that a preset that the preset setting allows keeps the encode at the speed floor.
+Otherwise the encode on the software encoder falls behind.
+An encode on a hardware encoder that can take the encode keeps up.
+At the same frame rate, every encode that keeps up comes before every encode that falls behind.
+ADR 0013's groups decide among the encodes that keep up, and again among the encodes that fall behind.
+A PQ or HLG encode on a software encoder that falls behind therefore gives way to every SDR encode at the same frame rate that keeps up, a hardware H.264 encode and a software SDR encode included.
+When no SDR encode at that frame rate keeps up, such a PQ or HLG encode still comes before every SDR encode at that frame rate.
+A lower variant on a software encoder is listed beside a copy only under the same prediction (ADR 0013).
+The prediction chooses between encodes before a variant starts, so a shortfall of encoder headroom still never keeps a requested variant from starting.
+Until a measurement validates the model's constants, the prediction chooses no encode, and ADR 0013's order applies without it.
 
 The worker's memory budget guards the worker against runaway output (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-memory[ADR 0037]).
 The memory budget does not decide how many encodes run.
@@ -392,6 +424,9 @@ With the default of one playback slot, a player that switched variants sometimes
 The server then answered that no connected worker could run the variant, although the host had spare CPU.
 A memory refusal shows that the worker's output budget is full.
 A memory refusal does not show that the worker's encoder failed or that the host's CPU is busy.
+A software PQ or HLG encode below the speed floor drops the player to a lower variant or makes it stop to buffer, while an SDR encode that keeps up could play the full picture.
+Buffering is worse than dropping down to SDR, whichever encoder makes the SDR encode.
+Every encode, and not only the PQ or HLG encode, takes its place by speed, so that ADR 0013's order has no cycle.
 Evidence: <<evidence-presets>>.
 
 [[decision-preset-setting]]
@@ -411,10 +446,11 @@ The worker passes the job's preset to the encoder.
 
 Automatic means `faster` for libx264.
 Automatic means `veryfast` for libx265.
-Automatic means preset `10` for libsvtav1.
-On the preset scale, libsvtav1 preset `10` is `faster`.
+Automatic means preset `9` for libsvtav1.
+On the preset scale, libsvtav1 preset `9` is `fast`.
 An NVENC encoder takes the NVENC preset of its codec family's preset name.
 Automatic therefore means `p4` for `h264_nvenc` and `p3` for `hevc_nvenc`.
+`av1_nvenc` takes no preset until it is keyframe-verified, and this decision picks none for it (<<decision-preset-scale>>).
 Until a measurement validates the headroom model's constants, Automatic keeps exactly those presets.
 
 Once a measurement validates the headroom model's constants, headroom may move an encoder's preset under load.
@@ -427,9 +463,10 @@ Each encoder has its own range under Automatic.
 libx264 moves to `veryfast` only when `faster` would push a running variant below the speed floor.
 The server never picks a libx264 preset slower than `faster`.
 * libx265 stays at `veryfast` until libx265's seek waits are measured.
-* libsvtav1 runs at preset `10`.
-libsvtav1 moves to preset `11` only when preset `10` would push a running variant below the speed floor.
-Until libsvtav1's seek waits are measured, the server never picks a libsvtav1 preset slower than `10`.
+* libsvtav1 runs at preset `9`.
+libsvtav1 moves to preset `10` only when preset `9` would not keep every running variant at or above the speed floor with that margin.
+libsvtav1 moves to preset `11` only when preset `10` would not either.
+The server never picks a libsvtav1 preset slower than `9`.
 
 *Why:* The server picks each headroom-driven preset.
 The headroom model needs to know which preset each job runs.
@@ -443,10 +480,27 @@ At 3 s segments, the first 1080p media segment after a seek took 1.28 s with `fa
 Those two times are medians of 12 runs.
 Automatic therefore starts libx264 at `faster` and moves libx264 only toward `veryfast` under load.
 A slower preset lengthens the wait for the first media segment after a seek.
-The seek waits of libx265 and libsvtav1 have not been measured, so neither encoder runs slower than its Automatic preset.
+libx265's seek waits have not been measured, so libx265 runs no slower than its Automatic preset.
 On a 14-core arm64 host with a synthetic 1080p30 source, libx265 at `veryfast` already spent about three times the CPU of libx264.
-SVT-AV1's documentation uses preset 10 as its example for fast and real-time encoding.
-Evidence: <<evidence-presets>>, <<evidence-svt-av1>>.
+SVT-AV1 4.3.0, the version in the pinned FFmpeg, logs a warning at presets 10 and 11.
+The warning says that, outside SVT-AV1's real-time mode, those presets are meant for automated tools, and that visual artifacts may occur.
+SVT-AV1 logs no such warning at preset 9.
+A measurement therefore compared presets 9, 10 and 11, on three public-domain clips, with the worker's arguments at 3 s segments.
+Two checks were fixed before the measurement.
+A 1080p encode at preset 9 had to run at 2.54× real time or faster.
+That is the speed floor of about 2.10×, raised by the 21 % of the model's largest overprediction (<<evidence-model>>).
+Preset 9's median seek wait had to stay within 0.3 s of preset 10's.
+The runs that count here were pinned to 10 cores of a larger host.
+There, the slowest clip's 1080p encode at preset 9 ran at 11.5× real time after its first segment, and at 8.8× counted from the start of the process.
+Preset 9's median seek wait was 0.09 s to 0.26 s longer than preset 10's, clip by clip.
+Preset 9 ran at 76 % to 94 % of preset 10's speed.
+In one encode of each clip, preset 9 scored 0.35 dB to 1.02 dB higher in PSNR than preset 10, at a bitrate 1 % to 3 % lower.
+Preset 9 therefore passes both checks, and Automatic starts libsvtav1 there.
+A variant below the speed floor makes the player switch down or stop to buffer, which costs more than the artifacts that the warning names.
+A libsvtav1 variant therefore still starts at preset 10 or 11 under load.
+SVT-AV1's documentation uses preset 10 as its example for fast and real-time encoding, so preset 10 is the first choice under load.
+Preset 8 and slower presets were not measured, so libsvtav1 runs no slower than preset 9.
+Evidence: <<evidence-presets>>, <<evidence-svt-av1>>, <<evidence-svt-av1-presets>>.
 
 [[decision-preset-scale]]
 === One preset scale serves every software encoder
@@ -461,9 +515,9 @@ The keyframe-verified NVENC encoders, `h264_nvenc` and `hevc_nvenc`, use the NVE
 |Preset name |libx264 |libx265 |libsvtav1 |NVENC |Role under Automatic
 
 |`superfast` |`superfast` |`superfast` |`12` |`p2` |Not used
-|`veryfast` |`veryfast` |`veryfast` |`11` |`p3` |Automatic for libx265 and `hevc_nvenc`, and the choice under load for libx264, `h264_nvenc` and libsvtav1
-|`faster` |`faster` |`faster` |`10` |`p4` |Automatic for libx264, `h264_nvenc` and libsvtav1
-|`fast` |`fast` |`fast` |`9` |`p5` |Not used
+|`veryfast` |`veryfast` |`veryfast` |`11` |`p3` |Automatic for libx265 and `hevc_nvenc`, the choice under load for libx264 and `h264_nvenc`, and the second choice under load for libsvtav1
+|`faster` |`faster` |`faster` |`10` |`p4` |Automatic for libx264 and `h264_nvenc`, and the first choice under load for libsvtav1
+|`fast` |`fast` |`fast` |`9` |`p5` |Automatic for libsvtav1
 |`medium` |`medium` |`medium` |`8` |`p6` |Not used
 |`slow` |`slow` |`slow` |`7` |`p7` |Not used
 |`slower` |`slower` |`slower` |`6` |`p7` |Not used
@@ -718,25 +772,41 @@ The VMAF comparison therefore shows whether a hardware encoder backend matches t
 === A variant whose hardware encoder fails continues on the software encoder of the same codec
 
 When a hardware encoder backend fails during a stream, the server continues that variant's playback with a new variant on the software encoder of the same codec family.
+The new variant keeps the range and the bit depth of the failed encode (link:0013-stream-decision-architecture.adoc#hardware-failure-range[ADR 0013]).
 The new variant runs on any worker that has that software encoder and whose memory budget can hold the new variant's job attempt (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-memory[ADR 0037]).
+For a PQ, HLG or 10-bit SDR encode, that software encoder must also list everything that the range and the bit depth need (link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013]).
 A worker with room is such a worker.
 The server prefers the worker whose hardware encoder failed.
-When no worker has room, the stream session fails.
-With one worker, the new variant therefore runs on that worker's software encoder, or the stream session fails.
+When no such worker has room for an 8-bit SDR encode, the stream session fails.
+When no such worker has room for a 10-bit SDR encode, the encode continues as 8-bit SDR on the software encoder when a capability entry of the client accepts the 8-bit encode, as ADR 0013 decides.
+When no such worker has room for a PQ or HLG encode, or a 10-bit SDR encode cannot continue in 8 bits, the playback choice decides, as ADR 0013 decides.
+In Auto, the format attempt ends as a failed encode of that range and bit depth, and the next format attempt can use another codec family, or the same codec family on a software encoder.
+In a fixed quality, playback ends and the playback session reports the failure.
+The server never continues a PQ or HLG encode in another range.
+With one worker, the new variant therefore runs on that worker's software encoder, or one of those outcomes follows.
 These rules apply to the variant that the player requests.
+An encoded lower variant beside a copy in Auto is the exception: when the player requests that lower variant, its hardware encoder failure withdraws the lower variants, and the copy plays on (link:0013-stream-decision-architecture.adoc#lower-variant-failure[ADR 0013]).
+The withdrawal replaces the stream session with a new stream session that lists the copy alone, and that replacement counts no format attempt.
+When the copy does not fit the upload budget, the new stream session plays an encode that leaves the failed lower variant's encode out, as ADR 0013 decides.
 An extra variant or a left variant whose hardware encoder backend fails stops, as it stops when encoder headroom runs out, and the stream session keeps playing.
+A lower variant beside a copy that the player has left is such a left variant, so its hardware encoder failure withdraws nothing.
 The new variant has its own initialization segment, so ADR 0037's rule that a replacement attempt keeps its variant's backend still holds.
 The worker stops offering the failed hardware encoder backend until the backend passes its check again.
 The worker also stops decoding in hardware, so every job attempt on that worker decodes in software, seek attempts included (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-hardware-decode[ADR 0037]).
 The worker decodes in hardware and offers the hardware encoder backend again only when both pass their checks again.
 https://github.com/streamarr/streamarr-transcode-worker/issues/56[streamarr/streamarr-transcode-worker#56] settles how the player moves to the new variant, before NVENC encodes any stream.
+After a hardware encoder backend fails or refuses the encode of the variant that the player requests, no later format attempt of the playback session encodes that codec family on a hardware encoder, on any worker (link:0013-stream-decision-architecture.adoc#failed-hardware-encoder[ADR 0013]).
+When no connected worker has a software encoder of that codec family, the server refuses the new variant's stream session for lack of capacity, as ADR 0013 decides.
 
 *Why:* A hardware encoder can fail in the middle of a stream, for example after a driver reset.
 The software encoder of the same codec writes a codec that the client already accepted, so the viewer keeps playing.
+A software encoder that cannot write the failed encode's PQ or HLG range would change the picture with no format error and no counted format attempt, so it does not continue the variant.
+A 10-bit SDR encode that continues in 8 bits stays SDR, so the TV keeps its mode.
 Another worker with room can keep the viewer playing when the failed worker has none.
 The worker whose hardware encoder failed comes first, so the fallback leaves other workers' room to the stream sessions that the server places there.
 A replacement attempt on the software encoder would write a different initialization segment, which ADR 0037 refuses.
 A worker that kept offering a failed backend would send new variants to an encoder that fails again.
+A worker keeps offering a hardware encoder that refused at its driver's session limit, so the playback session keeps that codec family off every hardware encoder.
 A driver reset that takes down the hardware encoder can take down the hardware decoder on the same device too.
 The fallback prefers the same worker, so a variant on its software encoder that still decoded in hardware would fail again.
 
@@ -750,17 +820,18 @@ Each hardware encoder backend keeps its own cost constants, and the model adds t
 The benchmark therefore also runs encodes of different codecs on one GPU at once, and the server validates that mixed load like any other.
 Each of the decode and tone-mapping terms counts where its own stage runs.
 The decode term counts against the worker's cores unless the job attempt decodes in hardware.
-The tone-mapping term counts against the worker's cores unless the job attempt tone-maps on the GPU.
+The tone-mapping term counts against the worker's cores unless the job attempt tone-maps or reshapes on the GPU.
 A job attempt that decodes in hardware and tone-maps with CPU `tonemapx`, as link:0013-stream-decision-architecture.adoc[ADR 0013] requires until GPU tone mapping passes its equivalence check, therefore still charges its tone-mapping term to the worker's cores.
 A GPU has three limits that a model of cores and pixel rate does not predict.
 
 * Some drivers refuse a new encode session past a fixed count while the GPU still has capacity.
 The worker assumes no session limit.
 The worker keeps no list of GPUs or drivers.
-When the driver refuses the session of a variant's first job attempt because the session limit is reached, only that one variant encodes on the software encoder of the same codec.
-That variant has no initialization segment yet, so the software encoder becomes the variant's pinned encoder backend.
-A replacement attempt keeps its variant's pinned encoder backend, as ADR 0037 requires.
-When the driver refuses the session of a replacement attempt, the server continues that variant's playback as <<decision-hardware-failure>> decides, with a new variant on the software encoder of the same codec.
+When the driver refuses the session of a job attempt of the variant that the player requests because the session limit is reached, the refusal counts as that hardware encoder's failure.
+The server continues that variant's playback as <<decision-hardware-failure>> decides, with a new variant on the software encoder of the same codec, whether the refused job attempt was the variant's first or a replacement attempt.
+An encoded lower variant beside a copy in Auto withdraws the lower variants instead, as that section decides.
+The playback session then keeps that codec family off every hardware encoder in its later format attempts (link:0013-stream-decision-architecture.adoc#failed-hardware-encoder[ADR 0013]).
+When the driver refuses the session of another variant's job attempt, that variant stops, as an extra variant or a left variant whose hardware encoder fails stops.
 The worker keeps offering the hardware encoder backend.
 The worker learns no cap from the refusal.
 * Running out of GPU memory stalls every stream on that GPU at once.
@@ -816,10 +887,11 @@ The VAAPI, QSV, AMF and RKMPP encoders stay deferred to https://github.com/strea
 https://github.com/streamarr/streamarr-server/issues/398[streamarr/streamarr-server#398] still reports which encoder backends a worker has verified.
 * The validated model and its constants.
 This decision fixes the model's form, not the values of `a`, `d` or the tone-mapping cost.
-The measurements cover libx264 only.
-libx265 and libsvtav1 presets have not been measured on a ladder.
+The model's measurements cover libx264 only.
+libx265 presets have not been measured on a ladder.
+libsvtav1's presets 9, 10 and 11 have been measured on one host, with one ladder.
 * Any headroom-driven move of libx265 away from `veryfast`, until libx265's seek waits are measured.
-* Any libsvtav1 preset slower than `10` under Automatic, until libsvtav1's seek waits are measured.
+* Any libsvtav1 preset slower than `9` under Automatic, until the seek waits of those presets are measured.
 * The rate-control choices, including any CRF values.
 * Bounding the age of a seek or hold-back command.
 A command that the worker could check, such as one that names the last segment the server saw the job attempt deliver, would keep a late command from pausing a job attempt on a lead that no longer holds.
@@ -843,9 +915,13 @@ No fixed count bounds how many jobs a worker accepts.
 Headroom decides which extra variants run.
 Headroom also decides which preset Automatic picks within an encoder's range.
 Headroom also decides when new variants move from a hardware encoder backend to the software encoder for the same codec.
+* Once the model decides, a server plays an HDR source in SDR when no hardware encoder that can take the encode writes the source's range, the model predicts that every software PQ or HLG encode falls below the speed floor, and an SDR encode keeps up.
+A TV then leaves its HDR mode.
+That SDR encode can come from a hardware encoder of any codec family or from a software encoder.
+* Once the model decides, a 10-bit SDR encode in software that falls below the speed floor gives way to an 8-bit encode at the same frame rate that keeps up, and color bands can appear.
 * A worker's memory budget, not a count, bounds how many job attempts the worker runs.
 A ServerAdmin sizes a worker's encoding load through the worker's CPU limit, not through a number of jobs.
-* A GPU worker that hits its driver's session limit encodes the refused job in software and keeps encoding new jobs on the GPU.
+* After a GPU worker hits its driver's session limit, the refused variant that the player requests continues in software, or the lower variants beside a copy are withdrawn, and the GPU keeps encoding other playback sessions' new jobs.
 * On a worker with a verified hardware encoder backend, one codec's variants can come from two encoder backends at once.
 Each of those variants keeps one encoder backend for every replacement attempt.
 * A hardware encoder backend that scores below libx264 at `faster` gets higher bitrates, so the backend's variants cost more bandwidth.
@@ -860,6 +936,14 @@ Automatic accepts those costs to keep every running variant at or above the spee
 * A preset change, whether by a ServerAdmin or by Automatic, reaches only variants that start afterwards.
 * Every job carries a preset, even while Automatic keeps its fixed presets.
 A ServerAdmin changes the preset on the web ServerAdmin settings page, never in a worker's configuration.
+* Under Automatic, a libsvtav1 variant starts at a preset without SVT-AV1's warning of visual artifacts.
+Only a variant that starts under load takes preset `10` or `11`.
+* A seek into a libsvtav1 encode waits longer than at preset `10`: by 0.09 s to 0.26 s in the runs that were pinned to 10 cores.
+The difference grows with fewer cores, and no host with 10 cores or fewer was measured.
+* A libsvtav1 encode at preset `9` ran at 76 % to 94 % of its speed at preset `10`, so a worker reaches the speed floor with fewer libsvtav1 variants.
+* Until a measurement validates the headroom model's constants, libsvtav1 stays at preset `9` and does not move under load (<<decision-preset-setting>>).
+A worker on which preset `10` keeps a variant at the speed floor and preset `9` does not then has no faster choice.
+No such worker was measured, and no measurement rules one out.
 
 == Rejected Alternatives
 
@@ -875,6 +959,7 @@ A grain-heavy clip fits proportionally fewer encodes.
 * Raising the default number of playback slots, so that a copy and an encode fit, would also let two video encodes run on a host too small for both.
 * Ending the stream session whenever a hardware encoder fails stops a viewer whom the software encoder could keep playing.
 * Falling back only on the worker whose hardware encoder failed ends a stream session that another worker could keep playing.
+* Planning the range and the bit depth again from the software encoders lets a PQ encode continue as 8-bit SDR with no format error, also in a fixed quality with HDR chosen (link:0013-stream-decision-architecture.adoc#hardware-failure-range[ADR 0013]).
 * A replacement attempt of the same variant on the software encoder writes a different initialization segment, which ADR 0037 refuses.
 * Counting a copy that encodes audio as an encode would refuse viewers for work that costs little CPU.
 * Keeping hardware decoding on a worker whose hardware encoder failed would let a driver reset fail the software fallback on that worker too.
@@ -916,9 +1001,13 @@ On the measured host, `medium` also kept only two concurrent 1080p encodes at 1.
 After a seek at 360p, `medium` still cost about 1.4 times the CPU of `faster`, averaged over four sources.
 * Using `fast` for libx264 costs 0.80× `medium`'s CPU at 1080p, against 0.59× for `faster`.
 At 6 s segments, `fast` also took 2.58 s to the first 1080p media segment after a seek, against 1.95 s for `faster`.
-* Mapping Automatic to libsvtav1 preset `11`, so that `veryfast` names Automatic for every encoder, moves libsvtav1 off preset `10`.
-SVT-AV1's documentation gives preset `10` as its example for fast and real-time encoding.
-* Keeping libsvtav1's headroom range from `10` down to `8` would let libsvtav1 run slower than `10` before libsvtav1's seek waits are measured.
+* Mapping Automatic to libsvtav1 preset `11`, so that `veryfast` names Automatic for every encoder, puts every libsvtav1 encode on a preset at which SVT-AV1 warns of visual artifacts.
+* Keeping preset `10` as libsvtav1's Automatic preset keeps every libsvtav1 encode on such a preset, although preset `9` passed the speed and seek-wait checks.
+* Never moving libsvtav1 to presets `10` and `11` under load, because of the warning, would let a variant fall below the speed floor, and a player that switches down or stops to buffer costs more than the artifacts that the warning names.
+* Running libsvtav1 in SVT-AV1's real-time mode at presets `10` and `11`, to which the warning does not apply: that mode was not measured, and preset `9` passes both checks without it.
+* Keeping preset `10` until a worker's constants are validated, and letting only the headroom model choose preset `9`, would leave every libsvtav1 encode on a preset with that warning until the model validates on that worker.
+Preset `9` passed the two checks that were fixed for it.
+* A libsvtav1 range that reaches down to preset `8` would let libsvtav1 run at a preset whose seek waits are not measured.
 * A preset setting on the worker would hide each job's preset from the headroom model, which needs that preset.
 * Keeping `ultrafast` on the preset scale would let a ServerAdmin pick a preset at which every libx264 encode fails the worker's codec string check.
 Automatic never picked `ultrafast`, and no measurement in this ADR covers `ultrafast`.
@@ -1193,6 +1282,65 @@ The documentation gives preset 10 as its example.
 * SVT-AV1 names 13 as its highest preset.
 SVT-AV1 names 12 as the highest preset intended for human use.
 
+[[evidence-svt-av1-presets]]
+=== libsvtav1 presets 9, 10 and 11
+
+* These runs used FFmpeg 8.1.3 with SVT-AV1 4.3.0, from the pinned worker image, on one host.
+Every encode used the worker's arguments for a libsvtav1 job at 3 s segments, with video only, and only the preset changed between runs.
+* The sources were 30 s excerpts of three NASA videos in the public domain, each scaled to the 1080p tier's picture (see References).
+They show a rocket launch in slow motion at 29.97 fps, an outdoor competition at 30 fps and Earth from orbit at 23.976 fps.
+* SVT-AV1 logged "Non-RTC M10+ are meant for automation tooling usage. Visual artifacts may occur otherwise." at presets 10 and 11.
+It logged no such warning at preset 9.
+* The seek wait is the time from the start of the FFmpeg process until the worker would close the first 1080p segment after a seek.
+Each seek decoded 5 s of the source before the segment's start.
+* The next table holds the runs that were pinned to 10 cores of the host, which has more.
+SVT-AV1 may have sized its threads for the whole host in those runs.
+Each speed is the median of 3 runs of one 1080p encode after its first segment, as a multiple of real time.
+Each seek wait is the median of 12 runs, in seconds.
+
+[cols="3,2,1,1,1,1",options="header"]
+|===
+|Source |Speed at presets 9, 10 and 11 |Seek wait at 9 |Seek wait at 10 |Seek wait at 11 |9 minus 10
+
+|Rocket launch
+|23.6, 31.1, 31.5
+|0.59
+|0.49
+|0.47
+|0.10
+
+|Outdoor competition
+|11.5, 12.3, 12.8
+|1.40
+|1.15
+|1.11
+|0.26
+
+|Earth from orbit
+|30.1, 32.1, 32.5
+|0.58
+|0.49
+|0.46
+|0.09
+|===
+
+* At preset 9, the lowest single run of the outdoor competition was 11.3× real time.
+Counted from the start of the process, that source's median speed at preset 9 was 8.8×.
+* Over all 36 seeks of each preset, the median seek wait was 0.60 s at preset 9, 0.50 s at preset 10 and 0.47 s at preset 11.
+* Without the encoder, the decoder and the filters took 0.20 s to 0.63 s of each seek wait.
+The encoder therefore added 0.34 s to 0.77 s at preset 9, and 0.25 s to 0.52 s at preset 10.
+* On every core of the same host, which has more than 10, preset 9's median seek wait was 0.03 s to 0.07 s longer than preset 10's.
+There, preset 9 ran at 87 % to 92 % of preset 10's speed.
+With the four variants of the default ladder running at once there, the slowest variant ran at 6.8× real time at preset 9, and at 7.1× at presets 10 and 11.
+* In one 1080p encode of each source at each preset, on every core of the host, preset 9 scored 0.35 dB to 1.02 dB higher in luma PSNR than preset 10.
+Its bitrate was 1 % to 3 % lower.
+Preset 11 scored 0.20 dB to 0.35 dB lower than preset 10.
+The pinned FFmpeg has no libvmaf, so these runs hold no VMAF score.
+* Every encode placed its keyframes every 3 s.
+* No run encoded audio, and the worker itself did not run.
+No host with 10 cores or fewer was measured, and no ladder ran on the 10 pinned cores.
+These figures cover no source at 60 fps or at 2160p, no HDR or tone-mapped source, and no animated or computer-generated source.
+
 == References
 
 * https://www.rfc-editor.org/rfc/rfc8216[RFC 8216: HTTP Live Streaming] — variants (`EXT-X-STREAM-INF`) and `BANDWIDTH`.
@@ -1200,6 +1348,9 @@ SVT-AV1 names 12 as the highest preset intended for human use.
 * https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/CommonQuestions.md[SVT-AV1: Common Questions] — what presets do and their ranges.
 * https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/Parameters.md[SVT-AV1: Parameters] — the preset range and default.
 * https://trac.ffmpeg.org/wiki/Encode/H.264[FFmpeg: H.264 encoding guide] — libx264 preset names.
+* https://commons.wikimedia.org/wiki/File:Artemis_I_Slow_Motion_Liftoff_(KSC-20221116--MH-FMX-01-0001-Artemis_1_slowmo_liftoff-3314595).webm[NASA Kennedy Space Center: Artemis I Slow Motion Liftoff] — public domain; the rocket launch of the libsvtav1 preset measurement.
+* https://commons.wikimedia.org/wiki/File:NASA%E2%80%99s_annual_Human_Exploration_Rover_Challenge_student_engineering_competition_took_place_from_April_9-11,_2025_(ROVER_CHALLENGE-VOY_UHD-H264).webm[NASA Marshall Space Flight Center: Human Exploration Rover Challenge 2025] — public domain; the outdoor competition of that measurement.
+* https://commons.wikimedia.org/wiki/File:ISS_4K_Crew_Earth_Observations.webm[NASA: ISS 4K Crew Earth Observations] — public domain; the views of Earth from orbit of that measurement.
 * https://github.com/video-dev/hls.js/tree/v1.7.0[hls.js 1.7.0] — the ABR rules behind the speed floor's 1.35× real time.
 * https://github.com/streamarr/streamarr-server/issues/497[streamarr/streamarr-server#497] — the preset setting, Automatic's fixed presets and the preset on every job.
 * https://github.com/streamarr/streamarr-server/issues/399[streamarr/streamarr-server#399] — the playback capabilities epic.

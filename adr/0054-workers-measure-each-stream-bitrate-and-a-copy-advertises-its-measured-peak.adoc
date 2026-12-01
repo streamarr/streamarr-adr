@@ -16,6 +16,7 @@ The layout of a delivered media segment becomes part of the worker contract.
 A video copy keeps the source's length-prefixed samples unless the source can keep its parameter sets in its samples or the source's record header disagrees with its parameter sets.
 An amendment has the same scan measure what a FLAC encode of each audio track writes, for a file with a lossless audio track (<<lossless-audio-measurement>>).
 An amendment has the audio steps and the encoded variants of ADR 0050 count a copied audio track's measured bytes without segment framing (<<copied-audio-count>>).
+An amendment keeps the measurement of an H.264 copy that names the assumed source matrix, although that copy lengthens some samples by a few bytes (<<unchanged-packets>>).
 
 == Context
 
@@ -228,7 +229,7 @@ The server then counts a FLAC encode's average and peak from the measurement of 
 An ALAC encode never takes its count from a FLAC measurement.
 An encode at any other output, such as a downmix or a rate that a capability entry's maximum forces, counts 65 % of its PCM bitrate and peaks at the full rate, as ADR 0043 decides, and so does every ALAC encode and every FLAC encode without a measurement.
 This measurement is separate from the file's packet measurement, with its own usable and unavailable states.
-A file whose packet measurement is unavailable, such as an MPEG-TS file, still gets the bitrate scan of its FLAC encodes.
+A file whose packet measurement is unavailable, such as an MPEG-TS file with H.264 video, still gets the bitrate scan of its FLAC encodes.
 A FLAC measurement that fails stays unavailable until the file's source changes or the measurement version rises, and the encodes keep the 65 % count.
 A file that its MP4 sample tables or a keyframe packet scan measured still gets a bitrate scan for its FLAC encodes when it holds a lossless track, and that scan decodes only the audio tracks.
 The audio measurement runs even when the file's video cannot be copied, because a FLAC encode's count bounds encoded variants too.
@@ -251,7 +252,8 @@ The keyframe packet scan also reports the file's measurement.
 A file that such a keyframe packet scan measured needs no separate bitrate scan, apart from the FLAC encodes of a file with a lossless track (<<lossless-audio-measurement>>).
 
 *Why:* A Matroska file whose Cues the probe cannot trust would otherwise pay two whole-file reads.
-MPEG-TS video is in Annex B form, so a keyframe packet scan of an MPEG-TS file reports no measurement (<<unchanged-packets>>).
+MPEG-TS carries H.264 and HEVC video in Annex B form, which a copy changes, so a keyframe packet scan of an MPEG-TS file with H.264 or HEVC video reports no measurement (<<unchanged-packets>>).
+MPEG-2 video is not in Annex B form, so an MPEG-2 video stream in MPEG-TS does not stop the measurement.
 
 [[measurement-lifetime]]
 === A measurement lasts while the source file and the keyframe positions stay the same
@@ -262,6 +264,7 @@ The source snapshot is the file's size and modification time (ADR 0032).
 The server also stores the keyframe positions that the measurement's keyframe intervals follow.
 The server uses a measurement only while both match the file's stored probe outcome.
 A new probe version does not discard a measurement.
+A new probe of an unchanged file keeps the keyframe positions that a keyframe packet scan read (link:0032-media-file-probe-results-are-persisted.adoc#kept-keyframe-positions[ADR 0032]), so a measurement that follows them stays until the scan that the new outcome owes stores other positions or unavailable keyframes.
 A measurement version, apart from the probe version, discards measurements when the measurement's own format changes.
 The packet counts per keyframe interval and the rule of <<unchanged-packets>> raise the measurement version, not the probe version.
 A source change, other keyframe positions or a new measurement version deletes the file's measurement and the file's stored chunk results.
@@ -294,18 +297,33 @@ These streams change in a copy:
 
 * H.264 or HEVC video that still runs the Annex B bitstream filter, such as video whose NAL unit lengths take a size other than 4 bytes (<<amends-0037>>).
 * AV1 whose samples hold OBUs that the mp4 muxer removes, such as the temporal delimiters of an IVF file.
-* Video in Annex B form, such as the video of an MPEG-TS file.
+* Video in Annex B form, such as H.264 or HEVC video in an MPEG-TS file.
 * AAC in ADTS frames.
 * E-AC-3 whose frames the mp4 muxer joins into one sample.
 
 The worker then reports no measurement for any stream of the file, not a measurement without the stream that changes.
 A bitrate scan that finds such a stream marks the file's measurement unavailable for the file's source snapshot.
 Such a file keeps the unmeasured cost.
+One bitstream rewrite changes a sample's size and keeps the measurement.
+An H.264 copy that names the assumed source matrix lengthens each sample that holds a sequence parameter set by a few bytes (link:0013-stream-decision-architecture.adoc#copy-names-assumed-matrix[ADR 0013]).
+The measurement still counts for that copy, and the server does not count those bytes.
+
+The packets of the chosen video stream that come before the stream's first keyframe are the one exception.
+A copy drops those packets.
+A keyframe packet scan and a bitrate scan still count those packets in the first keyframe interval (<<measured-bitrate>>).
+So the first keyframe interval can count more bytes and samples than a copy delivers.
+The copy's cost then errs high, never low.
+The sample-table step still reports no measurement for such a file, and the file's bitrate scan then measures the file.
 
 *Why:* A measurement covers the chosen video stream and every audio stream.
 The server refuses a measurement that leaves out the chosen video stream or any audio stream, and a refused measurement fails the probe.
 The probe would then retry instead of leaving the copy on the unmeasured cost.
 An unmeasured cost errs in a known way, while a measurement of packets that the copy changes looks exact and is not.
+A measurement that counts the packets before the first keyframe also errs in a known way, because the measurement errs high and only in the first keyframe interval.
+Reporting no measurement for a file with such packets would leave the file's copies on the unmeasured cost.
+For a Matroska file without a probed bitrate, the unmeasured cost counts every track of the file (<<copy-cost>>).
+In a synthetic H.264 Matroska file cut inside a group of pictures, the packets before the first keyframe were 15 of 215 video packets and 15,708 of 263,524 video bytes.
+A copy of that file delivered the other 200 packets.
 
 [[segment-framing]]
 === The server counts a copy's segment framing from the delivered segment layout
@@ -500,7 +518,7 @@ At 4 bytes each, each stream takes about 29 kB.
 In the synthetic sources, framing added 3.3 to 14.1 kb/s.
 * H.264 and HEVC copies of sources whose record holds the parameter sets stop repeating those parameter sets in front of every keyframe.
 The synthetic x265 copy then delivered about 2.4 kB less per keyframe, about 9.9 kb/s at a keyframe every 2 s.
-* Copies of MPEG-TS files, of IVF AV1 files, of the sources that still run the Annex B filter and of sources with ADTS AAC get no measurement and keep the unmeasured cost.
+* Copies of MPEG-TS files with H.264 or HEVC video, of IVF AV1 files, of the sources that still run the Annex B filter and of sources with ADTS AAC get no measurement and keep the unmeasured cost.
 * A change to the delivered segment layout is a change to the worker contract, and it changes the server's framing count in the same release.
 
 == Rejected Alternatives

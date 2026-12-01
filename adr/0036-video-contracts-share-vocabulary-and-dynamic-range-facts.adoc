@@ -22,6 +22,9 @@ ADR 0049 decides how a client capability declaration expresses combinations.
 ADR 0049 decides which playback paths a Dolby Vision or HDR10+ source permits for a client that declares a compatible base but neither format.
 ADR 0049 also decides that a property issue that rules out a copy also rules out direct play.
 
+NOTE: link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013] decides which encodes keep 10 bits or a PQ or HLG range.
+This ADR said that an encode is SDR until https://github.com/streamarr/streamarr-server/issues/397[streamarr/streamarr-server#397] added HDR encodes, and an edit of 2026-11-11 replaces that text.
+
 This ADR records the accepted dynamic-range structure and the rules to preserve source facts and report problems separately.
 An amendment adds the facts that probe version 4 reports under this vocabulary (<<decision-probe-version-4>>).
 The amendment also decides which playback paths an HDR source permits for a client that declares no dynamic range (<<decision-undeclared-client>>).
@@ -56,6 +59,10 @@ The worker converts a stream with a minimal enhancement layer (MEL) and a stream
 The worker converts each RPU in its own Java code and loads no native library.
 A failed conversion is a format error, and the next format attempt is the copy with Dolby Vision stripped.
 The fourth amendment also adds the enhancement layer type to the Dolby Vision details (<<decision-enhancement-layer-type>>).
+
+A fifth amendment adds a bitstream rewrite that names the assumed source matrix in an H.264 copy (<<decision-bitstream-rewrites>>).
+link:0013-stream-decision-architecture.adoc#copy-names-assumed-matrix[ADR 0013] decides when the server lists it.
+It is the one rewrite that a copy can go without: when no connected worker declares it, the server still plans the copy.
 
 == Context
 
@@ -691,6 +698,8 @@ The server chooses usable playback paths under the Auto and manual rules recorde
 ADR 0045 and ADR 0052 change those rules for Original and for a fixed quality, and the two ADRs govern where the epic's text differs.
 A problem found while checking source facts does not add a new reason to try another format automatically.
 Auto changes format automatically after an explicit playback error that concerns the format.
+A format error that the server attributes to an encoded lower variant beside a copy starts no format attempt: a new stream session that lists the copy alone replaces the stream session, and the copy plays on (link:0013-stream-decision-architecture.adoc#lower-variant-failure[ADR 0013]).
+When the copy does not fit the upload budget, the new stream session plays an encode that leaves the failed lower variant's encode out, as ADR 0013 decides.
 Original changes format automatically in three cases only.
 After a format error during direct play, Original falls back to HLS at original quality (ADR 0045).
 After a failed Dolby Vision copy whose compatible base the client declares, Original falls back to the copy with Dolby Vision stripped, and Original stays selected (ADR 0052).
@@ -735,9 +744,10 @@ A PQ or HLG source without Dolby Vision or HDR10+ also permits only the SDR enco
 A `PRESENT` Dolby Vision stream whose profile is unknown follows the same `compatibleBase` rule.
 When that stream's signaled transfer is unspecified, its `compatibleBase` is `NONE`.
 The server therefore encodes that stream.
-A Dolby Vision stream whose compatibility identifier disagrees with its signaled transfer permits only the SDR encode, such as Dolby Vision profile 7 with SDR transfer and color properties.
-That limit is not interim.
+For such a client, a Dolby Vision stream whose compatibility identifier disagrees with its signaled transfer also permits only the SDR encode, such as Dolby Vision profile 7 with SDR transfer and color properties.
 The server never copies such a stream, whatever the client declares (<<decision-property-issues>>).
+That limit on copies is not interim.
+For a client that declares a dynamic range, an encode of such a stream follows the stream's compatible base, which the signaled transfer decides, as every encode does (link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013]).
 link:0013-stream-decision-architecture.adoc[ADR 0013] records the copy rule, the SDR encode and its tone mapping, and a copy's planned output.
 https://github.com/streamarr/streamarr-server/issues/66[streamarr/streamarr-server#66] adds a probe version that stores keyframe positions.
 From that probe version on, link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] lets the server offer a stream copy only after the server knows the source's keyframe positions.
@@ -757,7 +767,8 @@ The decision lists every bitstream rewrite of a copy.
 The worker applies exactly the listed rewrites and no others.
 The produced-output check confirms each listed rewrite and finds no unlisted change.
 The playlist describes the output after the rewrites.
-Each rewrite lets a copy play where the client would otherwise need an encode.
+Each rewrite but one lets a copy play where the client would otherwise need an encode.
+The rewrite that names the assumed source matrix instead lets a player read a copy with the matrix that its encode assumes.
 
 The decision can list these bitstream rewrites:
 
@@ -787,6 +798,12 @@ For a profile 5 copy whose source uses `hev1`, the worker writes a genuine `dvh1
 For a profile 8 stream with compatibility identifier 6, the worker writes compatibility identifier 1, so that the record matches the `db1p` playlist entry.
 For a converted profile 7 copy, the worker writes a profile 8.1 record (<<decision-profile-7-conversion>>).
 For a profile with a compatible base, the worker writes metadata compression 0.
+* *Name the assumed source matrix.*
+The worker writes the job's assumed source matrix as the matrix coefficients of every H.264 sequence parameter set in the copy's output.
+Where a parameter set states no color description, the rewrite adds one.
+The worker also writes a `colr` box that names the matrix into the copy's sample entry (ADR 0013).
+The rewrite changes no coded picture.
+The server lists this rewrite for an H.264 copy of a source that names no matrix (link:0013-stream-decision-architecture.adoc#copy-names-assumed-matrix[ADR 0013]).
 
 The worker applies every bitstream rewrite to the fragmented MP4 that the job attempt's one FFmpeg process writes to its standard output (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
 The worker rewrites the initialization segment and each media segment before it delivers them.
@@ -797,6 +814,9 @@ Each worker declares the bitstream rewrites that it supports.
 The server sends a job that lists a bitstream rewrite only to a worker that declares that rewrite.
 When no connected worker declares a rewrite that a copy needs, the server does not plan that copy, and the client receives an encode instead.
 In Original, that encode plays in Auto (ADR 0052).
+The rewrite that names the assumed source matrix is the exception.
+When no connected worker declares it, the server plans the copy without it (ADR 0013).
+Once a copy lists that rewrite, every job attempt of the copy lists it, as for every other rewrite.
 
 *Why:* The pinned build's `hevc_metadata=remove_dovi=1` and `dovi_rpu=strip=1` options examine only the last NAL unit of each sample.
 They miss an RPU elsewhere in the sample, and every NAL unit of type 63 except the last.
@@ -1013,7 +1033,8 @@ Count the format attempt against the same playback-session format budget, in whi
 |The user requests a fixed quality and HDR output, but the server cannot provide that output.
 |Keep the source properties unchanged.
 The server cannot silently substitute SDR or another quality.
-Until https://github.com/streamarr/streamarr-server/issues/397[streamarr/streamarr-server#397] adds HDR encodes, a fixed quality whose tier needs an encode encodes SDR (link:0013-stream-decision-architecture.adoc#hdr-choice[ADR 0013]).
+A fixed quality whose tier needs an encode keeps the HDR range when link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013] allows a PQ or HLG encode.
+Otherwise that encode is SDR (link:0013-stream-decision-architecture.adoc#hdr-choice[ADR 0013]).
 The server names SDR as the output range, and the client shows SDR in its HDR toggle, with a notice.
 After a format error during a fixed quality's HDR copy, the fallback encode may be SDR, with the notice of link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052].
 The client's HDR toggle then shows SDR.
@@ -1034,7 +1055,8 @@ The server encodes this stream and interprets the signaled SDR transfer, so the 
 |A Dolby Vision stream has no configuration record and signals BT.709, and the stream's first RPU header says profile 5.
 |Keep the signaled transfer and the RPU header fields in the source description.
 Set `compatibleBase` to `NONE`, because profile 5 has no compatible base (<<decision-probe-version-5>>).
-The server encodes the stream to SDR, and the worker tone-maps the encode as ADR 0013 decides for profile 5.
+The server encodes the stream to PQ or to SDR, as link:0013-stream-decision-architecture.adoc#encode-range[ADR 0013] decides.
+For an SDR output, the worker tone-maps the encode as ADR 0013 decides for profile 5.
 
 |A valid Dolby Vision profile has an SDR-compatible base.
 |Keep both the Dolby Vision details and the SDR-compatible base in the source description.
@@ -1159,7 +1181,8 @@ It does not claim that the contracts or application behavior already exist.
 * ADR 0013's third amendment decides the video decision for HDR output, which https://github.com/streamarr/streamarr-server/issues/396[#396] implements.
 Continue to follow the existing ADR definitions and the order of work recorded in the epic.
 * A copy that strips Dolby Vision or HDR10+ plays the source's HDR base without an encode, so it costs no encoder capacity.
-* Every bitstream rewrite runs in the worker's own code, so the worker owns the parsing of HEVC NAL units and AV1 OBUs in the samples of every rewritten copy.
+* Every bitstream rewrite runs in the worker's own code, so the worker owns the parsing of HEVC NAL units and AV1 OBUs in the samples of every rewritten copy, and of H.264 sequence parameter sets.
+For an H.264 copy that names the assumed source matrix, the worker also writes a `colr` box.
 * A worker that does not declare a rewrite receives no job that lists it.
 * While no connected worker declares a rewrite that a copy needs, every client that needs that copy receives an encode, which costs encoder capacity.
 * Every job attempt of an HEVC copy with a PQ output writes the same `hvcC` record, whichever keyframe the attempt starts at.
@@ -1284,7 +1307,7 @@ A copy could then keep RPUs that the playlist calls HDR10, and a player could sh
 * Removing the static HDR metadata messages from the samples of an HEVC copy with a PQ output: the samples would need an SEI rewrite at every keyframe.
 A player that reads only the messages in the samples could then lose the HDR metadata, which is unmeasured.
 * Assuming that every connected worker supports every rewrite once the pinned worker image has it: a worker that predates the pin would fail the copy.
-That failure spends a format attempt and drops the viewer to an SDR encode.
+That failure spends a format attempt and drops the viewer from the copy to an encode.
 
 === Alternatives rejected for the profile 7 conversion
 

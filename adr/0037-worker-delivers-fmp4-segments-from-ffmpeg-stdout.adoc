@@ -23,6 +23,10 @@ In an MP4 or MOV track, it is also false when the sample entry is not `avc1`, `d
 A Matroska track has no sample entry, so only its record counts.
 Every other copy of length-prefixed H.264 or HEVC keeps the source's samples.
 
+NOTE: An amendment replaces the upload's readiness wait and acknowledgment deadline with one gRPC deadline on each upload call (<<decision-waits>>, link:0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc#decision-flow-control[ADR 0062]).
+The worker's upload deadline, a worker setting, also bounds a segment's wait for a call.
+Once the worker-wide memory budget is built (<<decision-memory>>), the same deadline bounds a producer's wait for unreserved bytes.
+
 NOTE: An amendment cancels FFmpeg's start time correction on every FFmpeg that places media time zero (<<decision-media-time-zero>>).
 The probe reports the correction.
 A job attempt passes `-discard none`, plus `-itsoffset` with the correction when the correction is not zero.
@@ -50,7 +54,32 @@ Every other encode runs at the stored output frame rate, as before the amendment
 NOTE: An amendment closes every media segment's audio at its own interval's end, so the segment that holds the last video keyframe never takes in the audio after it (<<decision-early-ends>>).
 Every encode may now hold its last picture and pad its audio with digital silence up to the advertised end.
 That narrows the earlier rejection of padding every attempt's audio.
-A completed attempt reports where each stream ended and whether the source ended early, and the server stores each learned end time beside the probe facts.
+An attempt that completes at natural end of file reports where each stream ended and whether the source ended early, and the server stores each learned end time beside the probe facts.
+
+NOTE: An amendment ends every stream session at its media end (<<decision-media-end>>).
+The media end is the latest end time, as a keyframe packet scan read it from the packets, of the streams that the stream session delivers.
+Those streams are the chosen video stream and each audio track that the stream session delivers.
+An HLS stream session whose variants multiplex the audio delivers one audio track.
+An HLS stream session with audio renditions delivers every audio track that has a rendition (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
+An audio track that ends at least one segment after both the chosen video stream and the default track gets no rendition.
+The client offers such a track by replacing the stream session.
+A direct-play stream session delivers every audio track of the file.
+Once a timeline report of a direct-play stream session names the audio track that plays, the server measures watch progress against the later end time of the chosen video stream and of that track.
+Every variant and every audio rendition of the stream session advertises that end, whether it copies or encodes.
+Until a scan has read each of those end times, the media ends at the container's duration, as before the amendment.
+A scan counts an audio stream's last packet at the stream's longest packet duration, plus a margin of 2 ms or two ticks of the stream's time base, whichever is longer.
+A media end that comes from scanned end times therefore never lies before the last sample while each audio stream's longest packet states a whole frame and its packet times do not overlap.
+
+NOTE: An amendment lets a stream that the stream session delivers end early only when two ends lie at least one segment past the stream's own end (<<decision-early-ends>>).
+The first end is the session's media end.
+The second end is the latest end time that the server knows for a stream that the rule counts.
+Once a keyframe packet scan has read the end times of both delivered streams, the second end counts only those two streams.
+No other audio track of the file then refuses a copy of the video, because the player never receives that track.
+Until then, the media end is the container's duration, and the second end counts every stream of the file.
+A track that runs on therefore still refuses a copy of the video, as before the amendment.
+A container's duration that runs past the end time of every stream never refuses a copy by itself.
+In a stream session with audio renditions, the session's audio stream is the default track.
+When the stream session copies the video, an audio track other than the default track that ends at least one segment after the video gets no rendition, and the client offers that track by replacing the stream session.
 
 NOTE: An amendment settles how merged segment lists ship (<<decision-segment-list>>).
 Each job attempt carries the stream session's segment list, and the segment cap of 128 MiB is a constant of the worker contract.
@@ -63,13 +92,19 @@ NOTE: An amendment replaces the segment list's whole slots with exact segment st
 Each job attempt of a stream session with a copied variant carries every segment's start in ticks of the source video stream's time base.
 In every variant of that stream session, segment N then starts at the presentation time of the source keyframe that opens copied segment N.
 Each encoded variant forces its keyframe on the first output frame at or after that start, so an encoded segment starts less than one output frame after the copied segment with the same number.
-Consecutive starts lie at least 2 s apart, and the last start lies at least 2 s before the media's end, so every segment holds a frame of every encoded variant and a sample of every audio track, and a shifted audio segment still takes its audio from two stored segments.
+Consecutive starts lie at least 2 s apart, and the last start lies at least 2 s before the media's end, so every segment holds a frame of every encoded variant and a sample of every audio track, apart from a copied audio track that ends before the segment starts (<<decision-early-ends>>), and a shifted audio segment still takes its audio from two stored segments.
 A copy places each keyframe at its stored tick only when the copy's timeline matches the probe's, so the server refuses a stream copy whose timeline may differ (<<decision-segment-list>>).
 A stream session without a copied variant keeps the plain 3 s grid and sends no list, unless a slot precedes the grid's final slot and the media ends less than 2 s into that final slot.
 
 NOTE: An amendment merges the plain grid's final slot into the segment before it when a slot precedes it and the media ends less than 2 s into it (<<decision-segment-list>>).
 The plain grid's last segment then lasts at least 2 s, as a list's last segment does, and every job attempt of that stream session carries the grid's starts as a list.
 Media shorter than one slot stays one segment of its own length, and its job attempts carry no list.
+
+NOTE: An amendment checks a copy without a measurement against the segment cap (<<decision-segment-list>>).
+When the server holds no measurement of the copied video, the server estimates each segment of the copy at twice the copy's unmeasured cost over the segment's `EXTINF` duration.
+link:0054-workers-measure-each-stream-bitrate-and-a-copy-advertises-its-measured-peak.adoc[ADR 0054] defines the unmeasured cost.
+When any segment's estimate exceeds the segment cap, the server encodes the video from the start on the plain 3 s grid.
+Before the amendment, only the worker checked such a copy.
 
 NOTE: An amendment sends the chosen keyframe's presentation time as the seek position of an encoded replacement attempt that reads an MP4 or MOV source (<<decision-seek>>), because FFmpeg's MP4 demuxer seeks by presentation time.
 With the keyframe's decode time, that demuxer lands one keyframe interval early.
@@ -108,7 +143,7 @@ The stall watchdog and the short-sample rule stay, because both rules cover ever
 
 NOTE: An amendment makes the worker queue its segment uploads at the server's per-worker upload limit (<<decision-upload-queue>>).
 The server states that limit, 8 calls, in `WorkerSessionAccepted.segment_upload_limit`, and a limit of 0 or an absent field means no limit.
-A queued segment still counts against the producer's and the worker's memory budgets, and its wait ends at the upload acknowledgment timeout or on a stop or a lost worker session.
+A queued segment still counts against the producer's and the worker's memory budgets, and its wait ends at the upload deadline or on a stop or a lost worker session.
 The server marks a refusal at the per-worker limit with `SegmentUploadLimitReached`, and the worker queues that segment again.
 A refusal at the server's fleet-wide limits carries no marker and still fails the job attempt.
 
@@ -120,7 +155,20 @@ Before FFmpeg starts, the worker reserves the job attempt's expected output from
 An encode expects two segments at the job's own segment durations and bitrates, and a copy expects two segment caps.
 The worker refuses an encode whose expected output the budget cannot hold with `JOB_ATTEMPT_FAILURE_WORKER_MEMORY_FULL`.
 A copy's refusal stays `JOB_ATTEMPT_FAILURE_COPY_CAP_REACHED`.
-A producer that outgrows its reservation waits for unreserved bytes only while one of the worker's segments is queued or uploading, and at most until the upload acknowledgment timeout.
+A producer that outgrows its reservation waits for unreserved bytes only while one of the worker's segments is queued or uploading, and at most until the upload deadline.
+
+NOTE: An amendment lets the worker find the keyframe that an encoded attempt reads from while a file has no stored keyframe positions (<<decision-seek>>).
+The server sends a keyframe search time, the first segment's start minus 0.5 s, with every encode from a later segment, and the worker checks the read of each such attempt before FFmpeg starts.
+Before the amendment, the worker read such an attempt on a file without stored keyframe positions from one period before its first segment, and the server sent no fixed, generous read-back, though this decision said that it did.
+The worker fails an encoded attempt whose first segment opened late with `JOB_ATTEMPT_FAILURE_FIRST_SEGMENT_OPENED_LATE`, and the server then ends the stream session (https://github.com/streamarr/streamarr-server/pull/915[streamarr/streamarr-server#915], https://github.com/streamarr/streamarr-transcode-worker/pull/198[streamarr/streamarr-transcode-worker#198]).
+
+NOTE: An amendment lets a seek attempt that decodes an HEVC source on NVDEC or on VideoToolbox run without the leading-picture filter (<<decision-hardware-decode>>).
+FFmpeg's HEVC decoder already withholds from the hardware decoder the leading pictures that it cannot decode correctly.
+Measurements on 2026-11-11 with the pinned FFmpeg 8.1.3 ran on an RTX 5090 and on an Apple M1 Max.
+On neither hardware decoder did a seek attempt differ from its attempt from zero, except where the software-decoded seek attempt also differed (<<evidence-hevc-nvdec-seek>>, <<evidence-hevc-videotoolbox-seek>>).
+Every other seek attempt that decodes in hardware keeps the filter, H.264 included.
+A change of the pinned FFmpeg build re-opens the question of whether the exception holds (https://github.com/streamarr/streamarr-transcode-worker/pull/190[streamarr/streamarr-transcode-worker#190]).
+The amendment also limits the statement that NVDEC decodes bit-identically to software decoding to the sources that its measurement covered.
 
 == Context
 
@@ -268,7 +316,7 @@ A subtitle or data stream that starts 1 s or more before the others then still m
 
 The start time correction is the earliest start time over every stream, minus the container's start time.
 It is zero or negative.
-The probe reports it, as link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032] decides.
+The probe reports it, as link:0032-media-file-probe-results-are-persisted.adoc#probe-version-10[ADR 0032] decides.
 Every FFmpeg that reads the source for a job attempt passes `-discard none -copyts -avoid_negative_ts disabled -start_at_zero`, except the first FFmpeg of the path that moves RPUs, which keeps the source's raw timestamps.
 When the start time correction is not zero, that FFmpeg also passes `-itsoffset` with the correction.
 When FFmpeg corrects the start time, it replaces the timestamp offset with minus the corrected start time and then adds the `-itsoffset` value, so the value cancels the correction.
@@ -281,16 +329,16 @@ The scan subtracts the probe's container start time itself, so this rule would s
 
 FFmpeg also measures its timestamp wrap check from the corrected start time, not from the container's start time.
 A source whose timestamps reach more than half a stream's wrap range past the earliest stream start time would then lose a full wrap range.
-For such a source, the probe reports a fallback instead of the correction (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032]).
+For such a source, the probe reports a fallback instead of the correction (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-10[ADR 0032]).
 
 The worker owns the rule that computes the start time correction, because the rule follows FFmpeg's command line and the server runs no FFmpeg (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
 The server stores the correction and passes it on unchanged.
 A stream session reads the correction with its segment list and keyframe positions, and every job attempt of the stream session carries that value.
 A replacement attempt never reads the correction again.
-The server sends a job that carries the correction only to a worker that lists probe version 9.
+The server sends a job that carries the correction only to a worker that lists probe version 10.
 
 A job attempt passes neither `-discard none` nor `-itsoffset` when the stored probe outcome carries no correction.
-That covers an outcome from before probe version 9 and a probe version 9 outcome that reports a fallback (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032]).
+That covers an outcome from before probe version 10 and a probe version 10 outcome that reports a fallback (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-10[ADR 0032]).
 Such an attempt reads the source as it did before this rule.
 No source therefore plays worse than before this rule, during the re-scan or after it.
 
@@ -404,7 +452,7 @@ A shifted audio segment therefore still takes its audio from the stored segment 
 Every interval therefore holds at least one output frame of every encoded variant, and no forced keyframe falls in the next segment.
 2 s is also longer than one audio frame of every codec that Streamarr encodes.
 2 s is longer than one frame of the copied audio that common sources carry, too: AAC, AC-3, E-AC-3, DTS, Opus, MP3, ALAC with its default frame length, and FLAC within its streamable subset.
-Every interval therefore holds at least one sample start of each such audio track.
+Every interval therefore holds at least one sample start of each such audio track, up to the track's end.
 The stream session's encoded variants force their keyframes at the segment list's starts.
 An encoded variant's forced keyframe is the first output frame that presents at or after a segment's start.
 An encoded segment therefore starts less than one output frame after the copied segment with the same number.
@@ -449,9 +497,9 @@ Exact starts need a copy to place each source keyframe at its stored tick.
 FFmpeg makes no start time correction for a container whose demuxer does not allow timestamp discontinuities, such as MP4, MOV and Matroska, so a copy of such a source keeps the stored ticks.
 A copy of any other source keeps the stored ticks only when the stored probe outcome carries the start time correction (<<decision-media-time-zero>>).
 The server refuses a stream copy with the reason `no_start_time_correction` when neither condition holds, and encodes the video instead.
-That refusal covers an MPEG-TS, MPEG-PS or Ogg source whose probe outcome predates probe version 9 or reports a fallback.
+That refusal covers an MPEG-TS, MPEG-PS or Ogg source whose probe outcome predates probe version 10 or reports a fallback.
 The refusal narrows the media-time-zero rule's promise that no source plays worse during the re-scan.
-Such a source encodes until its probe version 9 outcome carries a correction.
+Such a source encodes until its probe version 10 outcome carries a correction.
 
 *Why exact starts:* With whole slots, a copied segment opens at the first source keyframe in its slot.
 An encoded segment with the same number then starts at the slot's start.
@@ -486,6 +534,11 @@ A merged segment can be long, and every variant and rendition of the stream sess
 When it creates a stream session with merged segments, the server bounds each advertised variant's and audio rendition's segment for every merged interval, with that segment's framing (link:0054-workers-measure-each-stream-bitrate-and-a-copy-advertises-its-measured-peak.adoc#segment-framing[ADR 0054]):
 
 * A copied variant or rendition takes each segment's size from ADR 0054's measurements.
+* A copied video variant without a measurement of its video takes an estimate of each segment's size instead.
+The estimate is twice the copy's unmeasured cost over the segment's `EXTINF` duration.
+ADR 0054 defines the unmeasured cost: the copied video's probed bitrate plus the stream session's audio bitrate, or the container-based cost of link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050] when the probe knows no bitrate for the copied video.
+When the probe knows no container bitrate either, the source file's size over the playlist's duration stands in for the container bitrate in the estimate.
+The unmeasured cost already counts the stream session's audio, so the estimate adds nothing for an audio rendition.
 * An encoded variant takes the longest merged segment's duration times the maximum rate that the encode's rate control enforces, plus the size of the encode's rate-control buffer, with the framing of its samples at its output frame rate.
 The server sets that maximum rate and buffer, so the bound holds whatever the source's picture holds.
 An encode whose rate control enforces no maximum rate has no bound.
@@ -504,8 +557,16 @@ When that total exceeds the segment cap for any variant and interval, or any enc
 It uses the plain 3 s grid, offers no copied video variant and encodes every variant's video.
 That plain grid still merges a short final slot into the segment before it, because no attempt could deliver that slot on its own, so its last segment lasts less than two slots.
 The server makes that choice when it creates the stream session, so no attempt of that session meets a keyframe-merged segment.
-A copied output without a measurement is the one exception: it keeps the merged list, and the producer's budget is its only check.
+Two copied outputs keep the merged list with the producer's budget as their only check.
+The first is a copied video variant whose measurement does not hold one keyframe interval for each of the source's keyframe positions.
+The second is a copied audio rendition without a measurement beside a measured video copy.
 No duration bound limits a merged segment.
+
+When a copied video segment, with the audio beside the segment, would exceed the segment cap, the server refuses stream copy with the decision reason `SEGMENT_EXCEEDS_CAP`.
+The decision reason is the same whether a measurement or an estimate gave a segment's size.
+The server counts each refusal for the segment cap in the `streamarr.streaming.stream_copy_refusals` counter.
+The counter's `reason` tag is `exceeds_segment_cap` when a measurement gave the segment's size.
+The tag is `estimate_exceeds_segment_cap` when an estimate gave the segment's size.
 
 A plain grid's merged last segment, which lasts less than two slots, doesn't make its stream session one with merged segments in the rules that follow.
 A job attempt on the plain grid that fails with `SEGMENT_CAP_EXCEEDED` keeps the rules that the plain grid had before that merge.
@@ -514,13 +575,15 @@ An encoded output can still exceed its bound, because a hardware encoder or a ra
 Every replacement attempt would repeat the failure, so the server spends no replacement attempt on it.
 It starts a new format attempt under link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052] instead, whose stream session uses the plain 3 s grid and encodes every variant's video.
 That format attempt counts against the playback session's format-attempt budget, as every ADR 0052 fallback does, and in Original the playback choice changes to Auto.
+An encoded lower variant beside a copy in Auto is the exception: its failure counts no format attempt, because a new stream session that lists the copy alone replaces the stream session and the copy plays on (link:0013-stream-decision-architecture.adoc#lower-variant-failure[ADR 0013]).
+When the copy does not fit the upload budget, the new stream session plays an encode that leaves the failed lower variant's encode out, as ADR 0013 decides.
 A producer of a long merged segment is not taken for stalled while its output advances.
 Once a second, the worker reports the media time that a job attempt's output has reached, whenever that time has advanced since its previous report for the attempt.
 That time is the end of the latest video sample that the producer has read from FFmpeg's output, whether or not the segment that holds it has closed.
-While a held encode searches for the video's last keyframe (<<decision-early-ends>>), the report carries the bytes of source that the search has read instead.
+While an encode searches for the keyframe that it reads from (<<decision-seek>>), the report carries the bytes of source that the search has read instead.
 Each report that advances the output or the search restarts the server's stall clock, as a publication does (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]).
 Each chunk of a media segment upload that the server receives from the attempt restarts it too.
-While a large segment uploads, the producer's budget can hold back FFmpeg, so the output doesn't advance, but the upload's bytes do, and the worker's acknowledgment deadline still bounds the upload (<<decision-waits>>).
+While a large segment uploads, the producer's budget can hold back FFmpeg, so the output doesn't advance, but the upload's bytes do, and the upload call's gRPC deadline still bounds the upload (<<decision-waits>>).
 So an encode that runs below real time keeps its producer through a merged segment of any length while FFmpeg's output advances.
 A producer whose output stops advancing is replaced after the stall threshold, whatever the segment's length.
 The progress report is a field of the worker contract (https://github.com/streamarr/streamarr-server/pull/723[streamarr/streamarr-server#723]).
@@ -541,7 +604,7 @@ It also has each client's own loader request a long merged segment and its succe
 It plays two consecutive long merged segments that AVPlayer requests after two slots of unproduced media, the most that the relocation gap lets a request wait behind.
 A request more than two slots of unrequested media past a held long segment relocates.
 
-Slots after the video's end never merge when the server knows that end, because a video that ends at least one segment early is encoded and holds its last picture (<<decision-early-ends>>).
+Slots after the video's end never merge when the video ends early, because a video that ends early is encoded and holds its last picture (<<decision-early-ends>>).
 When the server does not yet know the video's end time, the slots after the source's last keyframe merge into the last segment, which then takes in the audio after the video's end.
 <<explicitly-deferred>> lists that case.
 
@@ -595,12 +658,31 @@ A copy that fails on the segment cap fails at the merged segment, which can lie 
 Wherever ADR 0054's measurements give the merged segment's size, the server avoids that stall by encoding from the start.
 An encoded variant gains nothing from a copy's measurement: another codec, a higher resolution or the keyframes that the encoder forces can write more bytes than the copy for the same interval.
 The server sets an encode's maximum rate and buffer, so it can bound every encoded output before playback starts, and only a copy needs a measurement.
-The worker's segment cap failure and ADR 0052's fallback catch a copied merged segment that no measurement covers, and an encode that overshoots its buffer.
+The worker's segment cap failure and ADR 0052's fallback catch three cases.
+The first is a copied merged segment that exceeds the cap while its estimate does not.
+The second is a copied output that the server cannot size.
+The third is an encode that overshoots its buffer.
 Refusing every unmeasured copy would encode Matroska sources whose keyframes come from the container index until their background bitrate scan finishes, to spare a stall that only an oversized segment causes.
 That failure needs a new stream session, because every replacement attempt of the same session cuts the same merged segment.
 A duration bound would encode every source with long gaps between keyframes, although each such source copies bit for bit while its merged segments fit the segment cap.
 The server needs the worker's cap to decide up front, and a cap that each worker set would let a worker disagree with the server's own upload limit, which already decides what the server accepts.
 Evidence: https://github.com/streamarr/streamarr-server/issues/512[streamarr/streamarr-server#512], https://github.com/streamarr/streamarr-server/pull/723[streamarr/streamarr-server#723].
+
+*Why a copy without a measurement takes an estimate:*
+A long file whose probe lists one keyframe copies as one segment as long as the file.
+If the server checked a copied segment against the segment cap only with a measurement, the worker would fail such a copy's job with `JOB_ATTEMPT_FAILURE_SEGMENT_CAP_EXCEEDED`.
+Segment 0 would then answer `503`, and playback would not start.
+An encode from the start plays, so when a copy's estimate exceeds the cap, the server encodes the video instead.
+The unmeasured cost is the rate that the multivariant playlist already advertises as the copy's `AVERAGE-BANDWIDTH`.
+That rate is an average over the whole file.
+A merged segment can cover a stretch of the file whose rate is higher.
+The factor of two allows for such a stretch, for the segment's framing and for the heap cost that the producer reserves for each sample.
+A copy whose segments would fit the cap can still have an estimate over the cap.
+The server then encodes the file until a bitrate scan measures the file.
+A copy whose segment exceeds the cap fails at that segment instead.
+A failure at segment 0 keeps playback from starting.
+The tag `estimate_exceeds_segment_cap` keeps the copies that an estimate refuses apart from the copies that a measurement refuses.
+An operator can then see how often an estimate, rather than a measured size, makes the server encode a file.
 
 === Every encoder forces the boundary keyframes from a list
 
@@ -620,7 +702,7 @@ The list starts at the start sequence number, because FFmpeg consumes at most on
 The worker ends the list early at the last entry that keeps the argument within Linux's per-argument limit.
 The server sends the count on every job attempt in `TranscodeExecution.media_segment_count`, a new, additive field number 5.
 The server computes this count with the same code that counts the playlist's `EXTINF` entries.
-On a plain grid, that code converts the probed duration to whole milliseconds, divides it by the period expressed in milliseconds, and rounds the quotient up, which gives the grid's slot count.
+On a plain grid, that code converts the stream session's media end (<<decision-media-end>>) to whole milliseconds, divides it by the period expressed in milliseconds, and rounds the quotient up, which gives the grid's slot count.
 When the grid merges its final slot into the segment before it (<<decision-segment-list>>), the count is one less than the slot count.
 With merged segments, including that merged final slot, the count is the number of segments in the segment list, so a job that carries a list always carries a count equal to the list's length.
 Zero is not a valid count, and it is also what the worker reads from a server that omits the field.
@@ -659,7 +741,7 @@ With B-frames on, neither encoder is keyframe-verified.
 The worker always passes both settings to them, and its startup test encode passes them too.
 Upstream SVT-AV1 bug https://gitlab.com/AOMediaCodec/SVT-AV1/-/work_items/2385[#2385] stalled or reordered SVT-AV1's output, but the bug never dropped a forced keyframe (worker issue https://github.com/streamarr/streamarr-transcode-worker/issues/42[#42]).
 The pinned runtime's SVT-AV1, release 4.3.0, contains the fix for that bug.
-The stall watchdog of the <<decision-waits,four waits>> and the short-sample rule for <<decision-untrusted-output,untrusted output>> still fail any attempt whose encoder stalls or reorders its output, so that the server can replace the attempt under ADR 0019.
+The stall watchdog of the <<decision-waits,three waits>> and the short-sample rule for <<decision-untrusted-output,untrusted output>> still fail any attempt whose encoder stalls or reorders its output, so that the server can replace the attempt under ADR 0019.
 libx265 is keyframe-verified only with closed GOPs.
 Under libx265's default open GOP, libx265's forced keyframes are CRA pictures.
 When a recording suppressed a forced keyframe, libx265's GOP placed a CRA picture that was followed by a RASL picture.
@@ -762,7 +844,7 @@ A junction is a boundary where one attempt's segment follows another attempt's s
 A replacement attempt's first junction is where its first segment follows the start-0 attempt's segment before it.
 
 An attempt that encodes video with a start sequence number above zero uses the decode-only early-start seek.
-The server chooses the source keyframe that the attempt reads from.
+When the server stores the file's keyframe positions, it chooses the source keyframe that the attempt reads from.
 That keyframe is the last source keyframe at or before the first segment's start minus 0.5 s.
 The server finds that keyframe in the stored keyframe positions.
 The server sends the time that the source's demuxer seeks by as the job's seek position, or a position a margin before that time.
@@ -779,12 +861,93 @@ The worker treats an MPEG-TS source like every other source.
 The worker decodes the media from that keyframe up to the first segment's start, but the worker does not encode that media.
 The attempt thus feeds its encoder the same source frames as the start-0 attempt from its first segment's start onward.
 The server no longer sends the requested segment's boundary as the seek position.
-The worker no longer computes a seek position of its own.
+No encode reads from a fixed distance before its first segment, because no fixed distance fits every file's keyframe spacing.
 
 A file without a usable container index has no stored keyframe positions until its keyframe scan finishes (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
-Until that scan finishes, the server sends a fixed, generous read-back instead of a keyframe.
-The read-back is a seek position a fixed distance before the first segment's start.
-The worker decodes the media from that seek position up to the first segment's start, and the worker does not encode that media either.
+A later probe of the unchanged file keeps the positions that the scan read until its own keyframe packet scan replaces them (link:0032-media-file-probe-results-are-persisted.adoc#kept-keyframe-positions[ADR 0032]).
+The server owns the rule below and states its target in every encode from a later segment, whether or not it stores keyframe positions.
+The worker is the only component that reads the file, so it finds the keyframe and checks the read.
+Every encode from a later segment carries a keyframe search time: the first segment's start minus 0.5 s.
+The attempt reads from the last keyframe of the chosen video that presents at or before the search time and from which the attempt's own read shows a picture by that time.
+When no keyframe presents that early, or none of the four latest that do passes, the attempt reads from the source's start.
+A held encode whose video ends before its first segment reads from further back, for the history before its held picture (<<decision-early-ends>>).
+When the server stores the file's keyframe positions, the job also carries the stored keyframe's seek position, chosen as above.
+Before FFmpeg starts, the worker checks the read that the attempt would run, with the attempt's own seek.
+A read passes when the decoder's first picture from it presents at or before the search time.
+The check decodes with one thread up to that first picture.
+It stops reading once a copied video packet decodes 1 s past the search time, or once it has read the packet that ends the chosen video, whichever comes first.
+The packet that ends the video stops the check only when the read holds no keyframe, or holds a keyframe that presents by the search time.
+When the read holds keyframes and none of them presents by the search time, the check reads on past that packet, as it does without the video's end.
+A picture that follows such a keyframe in decode order can still present by the search time.
+A keyframe whose own picture the decoder shows only after decoding later packets, such as an H.264 recovery point, can make the check stop before that picture appears and reject the read.
+The worker then tries the next read, as it does after any failed read, so the attempt keeps every picture and starts later by the extra FFmpeg runs.
+The server sends the video's end only when a keyframe packet scan measured it, never from a container header: a header's end can lie before the last packet and stop the check before its picture.
+FFmpeg can pass a video's last packets on only at the end of the file, as it does for H.264 in MPEG-TS and for MPEG-2 video in MPEG-PS.
+When the packet that ends the video is one of those packets, the check stops only after FFmpeg has read the whole file.
+Without the video's end, a check whose video ends before 1 s past the search time reads to the end of the file.
+The check writes the packets that it reads to a second output, whose bytes count as progress, and decodes the packets that it has read once it stops.
+The attempt keeps the stored seek position when its read passes.
+Otherwise, and whenever no position is stored, the attempt reads from the source's start when the search's first interval, below, reaches it: a read without a seek cannot land in the later copy of a time that a source whose timestamps start again repeats.
+In every other case the worker finds the keyframe in the source.
+It reads the chosen streams' packets, without decoding them, over intervals that run back from the search time.
+The first interval is one segment period long, and each interval before it is twice as long as the one after it.
+The search stops at the first interval that holds a keyframe that presents at or before the search time.
+The attempt reads from the first of three positions whose read passes: the keyframe's presentation time, its decode time, and its decode time less 3/23 s.
+Before it decodes one of these reads, the worker copies the read's first video packet, and a read whose first packet decodes after the keyframe fails without a decode.
+When none passes, the search tries the keyframe before, up to four keyframes, and the attempt then reads from the source's start.
+The bytes that the checks and scans read count as the attempt's progress (<<decision-segment-list>>), so the server's stall clock does not end a long search, and a stop for the attempt ends it.
+The worker decodes the media from that position up to the first segment's start, and does not encode it.
+An attempt that holds the last picture is the exception: it encodes from the position and discards what it encodes before the first segment (<<decision-early-ends>>).
+The worker refuses a job that encodes video from a later segment without a keyframe search time as an invalid specification, and it refuses a keyframe search time on any other attempt.
+
+The worker refuses an encoded attempt whose first segment opens late.
+The rule covers every attempt that encodes video from a later segment and reads from a seek position after the source's start.
+A first segment opens late when the keyframe that opens it presents after the first output frame at or after the segment's start.
+The encoder runs at a constant output frame rate and forces a keyframe on that frame, so an attempt that decodes the picture that fills the start opens there.
+A read that starts after the keyframe that fills the start decodes no such picture, and a later source keyframe opens the attempt's first segment instead.
+The checks keep such reads out, so the refusal guards against a read that passes its check but still opens late in the attempt.
+The worker fails such an attempt as a first segment that opened late, and it uploads no media segment of the attempt.
+A late opening that the attempt from the start shares is never refused, and the worker tells the two apart without running that attempt:
+
+* A gap in the source's video at the first segment's start still fills that output frame, because the frame-rate filter repeats the picture before the gap (<<evidence-early-seek>>).
+* An attempt that holds the last picture repeats it on every output frame up to the advertised end, so its forced keyframes open every segment on time (<<decision-early-ends>>).
+* At a frame rate whose frames miss the segment starts, such as 24000/1001 fps, or at a rate as low as 1 fps, the first output frame presents up to one frame after the start, and the rule compares the opening against that frame, not against the start.
+An exact segment start and a merged final slot's start take the same comparison.
+* A video that starts after the search time has no keyframe that presents by then, so the attempt reads from the source's start.
+An attempt that reads from the source's start is never refused, because it decodes every picture before its first segment.
+
+The server starts no replacement attempt after that failure, because another attempt that reads the source the same way misses the same pictures.
+It tries no other format either.
+It ends the stream session with the `FirstSegmentOpenedLate` playback failure, which asks the viewer to try another point, and counts the failure in `streamarr.streaming.terminal_job_attempt_failures` by reason.
+
+*Why the worker finds the keyframe:* MPEG-TS and MPEG-PS demuxers seek to a packet's decode time, not to a keyframe.
+Before this amendment, the worker read an encode from a later segment of a file without stored keyframes from one period before its first segment.
+The server sent a read-back only for an attempt whose read from one period before would start at or past the video's probed end: one period before that end.
+This decision said instead that the server sends a fixed, generous read-back and that the worker computes no seek position, which the code never did.
+That read could land inside the GOP before the keyframe that fills the first segment's start whenever keyframes lay more than about one period apart: 6.1 s with the measured 6 s segments, one period plus the 3/23 s by which FFmpeg moves a seek earlier for a video with B-frames.
+Such an attempt failed, or lost pictures and still reported success.
+Of 198 such attempts that held the last picture, as production encodes do, on 18 synthetic MPEG-TS sources, 44 failed and 32 completed with pictures missing from their first segment.
+The six sources with keyframes at most 6.5 s apart gave every picture in all 66 of their attempts.
+Read from stored keyframe positions instead, 200 of 200 attempts on those sources gave every picture.
+Only the worker sees where its own demuxer lands.
+
+*Why the worker checks a stored position too:* FFmpeg's command line tool moves a seek 3/23 s earlier when its probe saw a video stream's B-frames.
+A probe that decodes no picture misses them, as in a capture that starts inside a GOP or a file whose video starts late.
+A seek to the stored keyframe's decode time then reads from the packet after the keyframe, and the attempt decodes nothing until the next keyframe.
+The read 3/23 s earlier reads the keyframe.
+None of the 18 sources above started inside a GOP, so their 200 attempts from stored positions did not meet this case.
+
+*Why the decoder's first picture:* a keyframe that the parser flags can be a recovery point, which x264's periodic intra refresh writes in place of IDR pictures.
+A decoder that starts there shows its first picture only when the refresh ends, 1.6 s later in the measured 320x180 source.
+A read that starts at the right packet can therefore still open the first segment late, and only a decode shows it.
+The keyframe before fills the first segment.
+
+*Why a job carries both fields:* the worker checks the stored position's read against the search time, so the two fields are not alternatives.
+
+*Why a stored position's read is only decoded:* a read whose first picture presents by the search time decodes every picture of the first segment, wherever it lands.
+A copy of the first packet only ends a late read sooner, and a stored position's read is rarely late.
+Each FFmpeg that runs before the attempt's own delays the first segment by its start and the source's probe, about 250 ms on the measured storage.
+Evidence: <<evidence-keyframe-search>>.
 
 *Why:* A seek to the boundary itself can lose the frame that the start-0 attempt repeats there, and can land late on an MPEG-TS source.
 Such a seek put 20 of 36 recorded replacement attempts one or two frames off and left an audio gap that stalled Chromium with hls.js.
@@ -800,16 +963,64 @@ On the pinned FFmpeg 8.1.3, a read of an MP4 source from a keyframe's decode tim
 Evidence: <<evidence-early-seek>>, https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502].
 
 [[decision-hardware-decode]]
-=== Seek attempts decode in hardware behind a leading-picture filter
+=== Seek attempts decode in hardware, behind a leading-picture filter unless NVDEC or VideoToolbox decodes HEVC
 
 A seek attempt is a job attempt whose start sequence number is above zero.
 A seek attempt that encodes video decodes the source in hardware: on VideoToolbox on macOS, and on NVDEC on Linux.
 A keyframe's leading pictures follow the keyframe in decode order but precede the keyframe in presentation order, and leading pictures can reference pictures before the keyframe.
-A leading-picture filter runs on the compressed packets before the hardware decoder.
+A leading-picture filter runs on the compressed packets before the hardware decoder, unless NVDEC or VideoToolbox decodes an HEVC source.
 The filter drops the leading pictures of the keyframe at which the seek starts reading.
 The filter treats the first keyframe that the demuxer delivers as that keyframe.
 The filter keeps every packet that carries no presentation timestamp.
 An attempt that starts at zero runs without the filter.
+
+A seek attempt that decodes an HEVC source on NVDEC or on VideoToolbox also runs without the filter.
+FFmpeg's HEVC decoder already withholds from the hardware decoder the leading pictures that it cannot decode correctly.
+The exception holds under two conditions:
+
+* FFmpeg's own HEVC decoder parses the video stream and passes the hardware decoder only the pictures that it accepts.
+* The worker passes that decoder no option that makes it output a picture that it would otherwise refuse.
+
+The exception was measured on one pinned FFmpeg build, one NVIDIA GPU and one Apple silicon Mac.
+The exception rests on two checks that FFmpeg's HEVC decoder makes before it hands a picture to the hardware decoder.
+The HEVC decoder skips the RASL pictures of a CRA picture that is the first picture that the HEVC decoder decodes.
+The HEVC decoder refuses a picture that uses a reference picture that the HEVC decoder does not hold.
+A worker test that runs real FFmpeg pins both checks (https://github.com/streamarr/streamarr-transcode-worker/pull/190[streamarr/streamarr-transcode-worker#190]).
+One case of the test seeks an MP4 source to a CRA picture, and the HEVC decoder decodes that CRA picture first.
+Another case of the test seeks an MPEG-TS source to a CRA picture's decode time, the position that the server sends for an MPEG-TS source (<<decision-seek>>).
+In the MPEG-TS case, FFmpeg's demuxer delivers pictures that are not keyframes before the CRA picture, so the HEVC decoder refuses the CRA picture's RASL pictures instead of skipping them.
+The MP4 case alone cannot catch a change to the refusal, because the HEVC decoder skips those RASL pictures before the HEVC decoder checks their reference pictures.
+The test runs each case with software decoding and with NVDEC.
+For each case, the test compares the pictures that reach the encoder, and the presentation times of those pictures, with the pictures and presentation times of the attempt from zero.
+That comparison alone cannot catch a change that removes the refusal.
+Each picture that the refusal withholds presents before the keyframe whose position the server sends.
+The worker's filters remove such a picture before the encoder.
+A wrong picture before that keyframe therefore never reaches the comparison (<<evidence-hevc-nvdec-seek>>).
+For each case, the test also compares each picture that the decoder outputs, before the worker's filters, with the picture of the attempt from zero at the same presentation time.
+The MPEG-TS case also runs once with the refusal turned off by the decoder option `showall`.
+The worker's own commands never pass that option.
+In that run, the test requires at least one picture that the decoder outputs to differ from the picture of the attempt from zero at the same presentation time.
+That run shows that the MPEG-TS case still reaches the refusal on the FFmpeg build under test.
+The worker does not yet decode a seek attempt on VideoToolbox (https://github.com/streamarr/streamarr-transcode-worker/issues/55[streamarr/streamarr-transcode-worker#55]).
+The worker change that decodes seek attempts on VideoToolbox also makes the test run each case on VideoToolbox.
+FFmpeg hands NVDEC each picture's reference list, while VideoToolbox keeps its own reference pictures.
+The software and NVDEC cases therefore cannot catch a change in how FFmpeg hands HEVC pictures to VideoToolbox.
+A change of the pinned FFmpeg build re-opens the question of whether the exception holds.
+Each upgrade therefore runs that test again under the upgrade guard of link:0029-pin-jellyfin-ffmpeg-releases.adoc#decision-upgrade-guard[ADR 0029].
+The worker's CI has no NVIDIA or VideoToolbox hardware, so CI skips the NVDEC and VideoToolbox cases of the test.
+A skipped case does not pass the upgrade guard.
+The upgrade's local run on a host with an NVIDIA GPU runs the NVDEC cases of the test.
+The upgrade's local run on an Apple silicon Mac runs the VideoToolbox cases of the test.
+An NVDEC case passes the upgrade guard only when the case shows that NVDEC decoded the case's pictures.
+A VideoToolbox case passes the upgrade guard only when the case shows that Apple's hardware decoder decoded the case's pictures.
+When a hardware decoder fails to start, FFmpeg decodes the source in software instead.
+FFmpeg then still exits with status 0.
+VideoToolbox can also decode an HEVC picture with Apple's software decoder, because FFmpeg does not ask VideoToolbox to require Apple's hardware decoder for HEVC.
+Software decoding passes every comparison of the test, including the run with `showall` (<<evidence-hevc-nvdec-seek>>, <<evidence-hevc-videotoolbox-seek>>).
+Every other seek attempt that decodes in hardware runs behind the filter.
+That covers an H.264 source on VideoToolbox and on NVDEC, and a source of any other codec family that the hardware decoder decodes.
+A hardware decoder that a later decision adds, such as QSV or VAAPI, runs every seek attempt behind the filter, HEVC included, until a measurement covers that decoder.
+
 The worker decodes AVI sources in software.
 The worker also decodes in software any codec that the hardware decoder lacks or decodes wrongly.
 MPEG-4 Part 2 is such a codec on both platforms.
@@ -823,14 +1034,61 @@ With the filter, VideoToolbox decoded 146 of 146 junctions frame-exact with no d
 A DVD VOB file, and an MPEG-TS file that stamps a presentation time only on keyframes, carry packets without a presentation timestamp.
 On those sources, a filter that dropped such packets kept 11 of 1,742 frames.
 At the start of one of FFmpeg's test samples, the filter dropped 2 leading B pictures that the decoder could decode, so an attempt that starts at zero runs without the filter.
-NVDEC's H.264 and HEVC output was bit-identical to software decoding, with 0 of 32,633 frames different, so attempts decoded either way join exactly.
+Thirteen decodes from the start compared NVDEC with software decoding, on H.264 sources from libx264 and HEVC sources from libx265.
+NVDEC's output was bit-identical there, with 0 of 32,633 frames different, so on such sources attempts decoded either way join exactly.
 PSNR, the peak signal-to-noise ratio, measures how close one picture is to another, and a higher PSNR means a closer match.
+That bit-identity does not cover every source.
+On an HEVC stream that `hevc_nvenc` wrote with gradual intra refresh, NVDEC and software decoding differed from the start in 669 of 720 pictures, though each such picture scored at least 64.6 dB PSNR against the other decoder's (<<evidence-hevc-nvdec-seek>>).
 NVDEC decoded MPEG-4 Part 2 without an error, but its B pictures averaged 31.9 dB PSNR against software decoding over 479 B pictures, and the worst B picture scored 15.4 dB.
 VideoToolbox cannot decode MPEG-4 Part 2.
 The filter never drops a packet in an AVI file, so open-GOP H.264 in AVI still failed on VideoToolbox in 5 of 8 seeks.
 On an Apple M1 Max with FFmpeg 8.1.2 for macOS, one 1080p replacement attempt that encoded with `h264_videotoolbox` used 0.84 to 0.97 s of CPU with hardware decoding and the filter, against 4.26 to 4.28 s with software decoding.
 On an RTX 5090 with the pinned worker image's FFmpeg 8.1.2, hardware decoding cut one 1080p libx264 attempt's CPU time from 19.26 s to 16.47 s, as the median of 5 runs.
 Evidence: https://github.com/streamarr/streamarr-transcode-worker/issues/55[streamarr/streamarr-transcode-worker#55].
+
+*Why HEVC on NVDEC and VideoToolbox runs without the filter:* FFmpeg's HEVC decoder checks each picture before it hands the picture to a hardware decoder, and software decoding runs the same checks.
+It skips the RASL pictures of a CRA keyframe that is the first picture it decodes.
+It refuses a picture that uses a reference picture that it does not hold.
+A measurement on 2026-11-11 ran the worker's own commands with the pinned FFmpeg 8.1.3 on an RTX 5090.
+Its sources were synthetic HEVC encodes whose keyframes were CRA pictures with RASL pictures, or IDR pictures with RADL pictures, in MP4, Matroska and MPEG-TS.
+A RADL picture is a leading picture that references nothing before its keyframe.
+The measurement compared each seek attempt with the attempt from zero that decoded the same way, in 67 seek cases, and two independent checks ran 31 cases, 11 of them repeats of the first run, and 1,054 seek runs.
+No seek attempt on NVDEC differed from its attempt from zero, except where the software-decoded seek attempt also differed.
+In 65 of the 67 cases, all 25,488 pictures that the seek attempts on NVDEC passed to the encoder equalled the pictures of the attempts from zero.
+In the other 2, the seek position on an MPEG-TS source lay after the keyframe's decode time, where the server sends that decode time itself.
+NVDEC and software decoding both started at the next keyframe there.
+The filter changed none of the 67 encoded outputs on NVDEC.
+The filter is not harmless.
+On a constructed source whose intra pictures between keyframes carried a recovery point SEI, the measured filter removed a picture that the decoder outputs.
+That filter also drops every packet that arrives before the first keyframe, and the picture arrived before it.
+A recovery point SEI tells a decoder that it may start at a picture that is not a keyframe.
+The seek attempt was wrong there with the filter and without it, in different ways.
+The measurement has limits.
+Every source was synthetic, and every source in which either decoder could seek came from libx265.
+The measurement ran on one FFmpeg build and one GPU.
+Neither decoder could seek in a video stream that refreshes its picture gradually and holds one keyframe, with or without the filter.
+The one picture that each decoder output there after the seek was wrong, and it differed between NVDEC and software decoding.
+
+A second measurement on 2026-11-11 ran the same comparison on VideoToolbox, on an Apple M1 Max with the pinned FFmpeg 8.1.3 for macOS.
+FFmpeg hands VideoToolbox an HEVC picture slice by slice after those checks, so the slices of a picture that the HEVC decoder skips or refuses never reach VideoToolbox.
+An H.264 control on synthetic open-GOP sources reproduced the failure above.
+Without the filter, 28 of 75 seek cases on VideoToolbox were exact, and with the filter 75 of 75.
+In 394 HEVC seek cases without the filter, VideoToolbox was exact in the same 367 cases as software decoding.
+Its decoded pictures equalled software decoding's in all 394.
+In the other 27, software decoding was not exact either.
+Most of them read an MPEG-TS source from a position after the keyframe's decode time, which the server never sends.
+An independent check ran 390 HEVC seek cases per decoder with its own scripts.
+It confirmed that VideoToolbox used Apple's hardware decoder for every source but a 12-bit one.
+It found no case in which VideoToolbox went wrong where software decoding did not go wrong the same way, except on gradual-refresh streams.
+VideoToolbox keeps its own reference pictures, while FFmpeg hands NVDEC each picture's reference list.
+After a recovery point SEI, FFmpeg decodes a picture with generated references that VideoToolbox does not hold, and VideoToolbox fails that picture.
+On a gradual-refresh stream that holds one keyframe, a seek that started after that keyframe gave no picture on VideoToolbox, with or without the filter.
+Software decoding gave wrong pictures there.
+That measurement also ran on one machine and synthetic sources only.
+
+H.264 keeps the filter on both hardware decoders, because FFmpeg submits H.264 leading pictures to the hardware decoder.
+The VideoToolbox failure above and the control show it, and the NVDEC measurement of 2026-11-11 held no H.264 source.
+Evidence: <<evidence-hevc-nvdec-seek>>, <<evidence-hevc-videotoolbox-seek>>, https://github.com/streamarr/streamarr-transcode-worker/pull/190[streamarr/streamarr-transcode-worker#190].
 
 [[decision-grouping]]
 === A segment's video opens at the first keyframe at or after its boundary
@@ -902,7 +1160,7 @@ In every other attempt, an audio sample below the start sequence number is prero
 No segment takes in an audio sample that starts after its interval, not even when the output ends.
 The segment that holds the last video keyframe therefore takes no audio past its own interval's end, and never takes in the audio after it.
 A copied segment's video still runs to the keyframe that opens the next segment, as the <<decision-grouping,grouping rule>> states.
-The producer delivers no audio sample that starts after the last segment it closes, and the attempt's report names each stream that still had media there (<<decision-early-ends>>).
+The producer delivers no audio sample that starts after the last segment it closes, and the attempt's report names each stream that still had media after that segment and before the advertised end (<<decision-early-ends>>).
 A late audio sample is one that arrives after the producer has closed its segment.
 The producer drops a late audio sample, counts it and continues the attempt.
 It never moves a late sample into a later segment.
@@ -929,7 +1187,9 @@ Open segment `N` closes once a keyframe at or after segment `N`'s end has arrive
 * The decode end of the latest video sample has run past segment `N`'s end by 1 s plus the video's lead.
 
 When the initialization segment declares no sound track, the keyframe alone closes the segment.
-End of file closes every segment still open or waiting for its audio.
+The end of FFmpeg's output closes every segment still open or waiting for its audio only after FFmpeg exits cleanly.
+The complete segment already being delivered is acknowledged first.
+A failed exit or an exit timeout discards the unfinished segments; the worker never uploads them as complete segments or reports their end as the source's end.
 While the audio lasts, an audio sample shows how far the audio has arrived.
 A fragment without audio past a boundary does not show that the audio before that boundary has all arrived.
 FFmpeg writes no sign that one stream has ended before the whole input ends.
@@ -1069,7 +1329,7 @@ A producer hands over a closed segment only once the server has acknowledged the
 A queued segment is still the producer's upload in flight.
 Its bytes stay counted against the producer's budget and against the worker-wide budget, of the encodes or of the copies, that the producer counts against (<<decision-memory>>).
 While the segment waits, the reader may wait for room, as it does while an upload is in flight.
-The wait ends at the upload acknowledgment timeout, counted from when the segment first waits for a call.
+The wait ends at the upload deadline, counted from when the segment first waits for a call.
 When that timeout expires before the segment's call opens, the worker fails the job attempt with `JOB_ATTEMPT_FAILURE_TRANSCODE_FAILED`, as it does for a failed upload, and ADR 0019's recovery handles that failure.
 A stop of the job attempt ends the wait at once without opening a call, and the attempt then stops as a stop decides.
 The end of the worker session ends the wait in the same way.
@@ -1089,7 +1349,7 @@ That segment then opens its call as soon as its place in the queue and the worke
 Each such end ends the back-off of a different refused segment, even when several calls end before a refused segment opens its call again.
 A call that the server refused at the per-worker limit is not such an end.
 Otherwise a refused segment opens its call again after a bounded back-off that the worker sets, so it still takes a place that the server frees while none of the worker's calls ends.
-The upload acknowledgment timeout, still counted from when the segment first waited, bounds the whole wait, so repeated refusals never extend it.
+The upload deadline, still counted from when the segment first waited, bounds the whole wait, so repeated refusals never extend it.
 A refusal at the fleet-wide limits carries no marker, and the worker fails the job attempt, as https://github.com/streamarr/streamarr-server/issues/499[streamarr/streamarr-server#499] decides.
 Every other failure of an upload call also fails the job attempt, and ADR 0019's recovery handles each of these failures.
 A worker that reads neither the field nor the marker sees `RESOURCE_EXHAUSTED` on every refusal, as before this amendment, and fails the job attempt.
@@ -1106,9 +1366,10 @@ The end of one of the worker's own calls is an event that the worker sees and th
 The back-off stays for a place that the server frees later than the end that the worker sees, as it does for a canceled call.
 A fleet-wide refusal means that the calls of every worker together fill the server, and the refused worker cannot tell when another worker's call ends.
 
-=== An attempt completes only when four facts hold
+=== Natural end-of-file completion requires four facts
 
-An attempt completes only when four facts hold, in whatever order they arrive:
+link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064] adds planned completion at the advertised end after the server accepts the final segment, without claiming that the source ended.
+An attempt that reaches natural end of file completes only when four facts hold, in whatever order they arrive:
 
 * The pipe reached end of file on a box boundary, with no `moof` still waiting for its `mdat`.
 * FFmpeg exited with status 0.
@@ -1120,27 +1381,89 @@ It also fails the attempt when the <<decision-waits,exit wait>> expires.
 If FFmpeg exits with status 0 but produces no media segment, the attempt also fails, as it did with the previous worker, unless the attempt started after every source sample and reports that the source ended early (<<decision-early-ends>>).
 A completed attempt means that FFmpeg finished cleanly and the server accepted everything FFmpeg produced.
 The worker uses the media segment count to refuse a job that asks for no advertised segment, to end its list of forced keyframes, and to check whether the source ended before the last advertised segment.
+The server also compares the end times that a copy's completed attempt reports with the advertised end, because a copy whose last segment took in empty slots produces every advertised segment (<<decision-early-ends>>).
 When an encoded variant's source ends early, the worker pads the remaining advertised segments and reports the early end (<<decision-early-ends>>).
 The worker still does not fail the attempt.
 If a client requests an advertised segment that no attempt produced, the server's delivery coordinator starts recovery under ADR 0019.
-The same rules apply when rounding the probed duration caused the playlist to advertise a final segment past the source's end.
+The same rules apply when rounding the media end caused the playlist to advertise a final segment past the source's end.
 
 [[decision-early-ends]]
 === Encoded output plays to the advertised end when a stream or the source ends early
 
-A stream ends early when its end time falls at least one segment before another stream of the same source ends.
+For multiplexed HLS with a selected copied audio track whose header or scan states its end, link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064] replaces the early-audio encode rule: playback ends at the end of the segment containing its last audio.
+The padding and learned-end rules below continue to apply outside that case.
+
+A stream ends early only when its end time falls at least one segment before each of two ends.
+The first end is the stream session's media end (<<decision-media-end>>), to which every media playlist of the stream session runs.
+The second end is the latest end time that the server knows for a stream that the rule counts.
+The rule checks the two streams that the stream session delivers: the chosen video stream and the session's audio stream.
+Where a keyframe packet scan has read the end times of both delivered streams, the second end counts only those two streams.
+The second end is then the later of the two scanned end times.
+The media end is that later scanned end time too, unless the container's duration runs less than 1 s past that time and stands as the media end instead (<<decision-media-end>>).
+The video then ends early when the session's audio stream ends at least one segment after it, and the session's audio stream ends early when the video ends at least one segment after it.
+No other stream of the file makes a delivered stream end early then, neither another audio track nor a second video stream.
+A track that the session does not play can set a container's duration that stands as the media end, but the second end leaves that track out.
+Once a scan has read both end times, other audio tracks of the file therefore never refuse a copy of the video, however long those tracks run.
+While no scan has read both end times, the media end is the container's duration.
+The second end then counts every stream of the file, including the audio tracks and video streams that the stream session does not deliver.
+A delivered stream then ends early when the container's duration and another stream's end time both lie at least one segment after the delivered stream's end.
+That other stream can be a track that the session does not play.
+A track that runs on therefore still refuses a copy of a file whose end times no scan has read, and the encode holds the picture and pads the audio up to the end that the playlist advertises.
+A container's duration that runs past the end time of every stream never makes a stream end early by itself.
+A copy of a file with such a container's duration runs short after every stream has ended, and playback then ends normally at the real end (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc#decision-short-copy[ADR 0052]).
+A switch to an audio track that has no rendition replaces the stream session, and the new stream session makes the decision again for that track.
+Apart from a learned end bound, described below, a stream whose end time the server does not know never ends early.
+A stream whose end time the server does not know also never makes another stream end early, because only known end times count toward the second end.
+In a file without audio whose video end time a scan has read, the video never ends early.
+
+An HLS stream session with audio renditions delivers every audio track that has a rendition (<<decision-media-end>>).
+In such a stream session, the session's audio stream is the default track.
+Once a scan has read the end times of the video and the default track, the rule checks the video against the default track only.
+Until then, the second end counts every stream of the file, as above, including the audio tracks that have no rendition.
+When the stream session copies the video, an audio track other than the default track that ends at least one segment after the video gets no rendition (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-restart-tracks[ADR 0043]).
+The client offers that track by replacing the stream session at the viewer's position, and the new stream session makes the decision again for that track.
+Every rendition of a stream session that copies the video therefore ends less than one segment after the video.
+The server checks each copy, of the video or of the default track, against the stream session that the copy makes: its renditions, once the tracks that the copy excludes have lost theirs, and its media end.
+When the copied stream ends early in that stream session, the server encodes that stream instead.
+The stream session with that encode keeps every rendition that the rules allow beside the encode, with its own media end, and the server does not check a copy again against that media end.
+Taking a rendition away can move the media end when a scan left out that track's end time and read the others.
+Take 6 s segments, a scan that read a video end of 60 s and a default-track end of 70 s, a second track whose end only the header states, as 75 s, and a container's duration of 65 s.
+With the second track's rendition, the media end is the container's 65 s, and the video does not end early.
+A copy of the video would take that rendition away, because the second track ends 15 s after the video.
+The copy's stream session would then deliver only scanned end times, its media end would be 70 s, and the video would end early in it, so the server encodes the video.
+The encoded stream session keeps the second track's rendition, because that track ends only 5 s after the default track, and its media end is 65 s.
+A copied TrueHD or DTS default track excludes every track in another codec from the renditions (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-restart-tracks[ADR 0043]).
+Take 3 s segments, a scan that read a video end of 60 s and a DTS default-track end of 54 s, an AAC track in another language whose end only the header states, as 56 s, and a container's duration of 56 s.
+A copy of the DTS track would leave the AAC track without a rendition, so the copy's stream session would have a media end of 60 s, and the DTS track would end early in it.
+The server therefore encodes the default track, for example to FLAC.
+The FLAC stream session gives the AAC track a rendition, and its media end is the container's 56 s.
+A switch between renditions makes no new decision, and none is needed, because no rendition then leaves a segment of sound without a picture.
+Each audio track that has a rendition ends early by the same rule as the session's audio stream, except for the streams that its second end counts.
+Where a scan has read the end time of every delivered stream, the second end of an audio track counts every delivered stream: the video and every audio track that has a rendition.
+A rendition that ends at least one segment before the media end and before another delivered stream's end is therefore encoded and padded up to the media end.
+Until a scan has read the end time of every delivered stream, the second end of an audio track counts every stream of the file, even when a scan has read the end times of the video and of that track.
+A scan can leave out the end time of one stream and read the others (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+Take 6 s segments, a scan that read a video end of 60 s and a default-track end of 55 s, and a second rendition whose end only the header states, as 65 s.
+The container's duration is 65 s, and it stays the media end, because no scan has read the second rendition's end.
+The default track's second end is then 65 s, so the default track ends early and is encoded and padded up to 65 s.
+The video still copies, because a scan has read the end times of the video and of the default track, and the default track does not end a segment after the video.
 The server reads each stream's end time from the probe, where the container header states it (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
 The probe never estimates an end time.
 When the header states none, the server learns the end time from the first job attempt that reads the stream's last sample.
-Every completed attempt reports the observed end of each chosen stream whose last sample it read: that sample's presentation time plus its duration.
+An attempt that completes at natural end of file reports the observed end of each chosen stream whose last sample it read: that sample's presentation time plus its duration.
 The server stores each learned end time beside the file's probe facts, apart from the probe outcome.
 A learned end time never rewrites a probe outcome, and a new probe outcome for the same source snapshot never discards it.
 A changed source snapshot discards it, with the stored outcome and its stream rows, because the server can't tell a re-mux from a tag edit.
 
+A keyframe packet scan also reads where the chosen video stream and each audio stream ends, from the stream's packets (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032]).
+The server stores a scanned end time with the learned end times, under the same rules, and stores with each end time whether a scan read it.
+For the rules of this section, a scanned end time replaces the end time that the header states for the stream, and one that a job attempt learned.
+The scan read every packet of the stream, and the header of a file that was cut short still states the length of the whole file.
+
 An attempt that starts after a stream's unknown end reads no sample of that stream, so it learns no end time this way.
 It reports instead that the stream delivered no sample from the position where it began reading, and names the stream and that position.
 The server stores that position as the stream's learned end bound, under the same snapshot fence as a learned end time.
-An audio stream whose learned end bound lies at least one segment before the video's end ends early under the rules below.
+The session's audio stream also ends early when its learned end bound lies at least one segment before the media end.
 An encode that pads the audio stands in for it.
 Its audio carries generated silence from the attempt's first segment, with the same initialization segment as the variant's other attempts, so the attempt completes and carries the report.
 An encode that holds the last picture stands in for the video, because it finds the video's last keyframe, as described below, and reads the last sample after all.
@@ -1163,31 +1486,118 @@ A request that saves a changed snapshot deletes the learned end times under the 
 A report from an attempt that read a replaced source therefore finds another snapshot, whenever it arrives, and the server drops its end times.
 The tests of https://github.com/streamarr/streamarr-server/issues/511[streamarr/streamarr-server#511] complete an attempt that read snapshot A only after the watcher saved snapshot B and B's probe published, and check that A's end times never reach B's padding or seeks.
 
+[[decision-media-end]]
+A stream session ends at its media end.
+For multiplexed HLS with a selected copied audio track whose header or scan states its end, link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064] instead fixes the end at the boundary of the segment containing its last audio, across format recovery.
+A resume at or past that chosen end is already finished.
+The remaining rules in this section describe the media end before applying that exception.
+The media end is the latest scanned end time of the streams that the stream session delivers.
+Those streams are the chosen video stream and each audio track that the stream session delivers.
+In a file without audio, the media end is the video's scanned end time.
+A stream that the stream session does not deliver never moves the media end.
+
+An HLS stream session whose variants multiplex the audio with the video delivers one audio track.
+Its media end is the later of two scanned end times: the chosen video stream's and that audio track's.
+An HLS stream session with audio renditions delivers every audio track that has a rendition (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-audio-renditions[ADR 0043]).
+Its media end is the latest scanned end time of the chosen video stream and of every audio track that has a rendition.
+The player switches between those renditions without a new stream session, so any audio track that has a rendition can be the one that plays.
+An audio track that ends at least one segment after both the chosen video stream and the default track gets no rendition (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-restart-tracks[ADR 0043]).
+When the stream session copies the video, an audio track other than the default track that ends at least one segment after the video gets no rendition either (<<decision-early-ends>>).
+The default track always keeps its rendition, because the rule checks the video against the default track in the stream session that a copy makes (<<decision-early-ends>>).
+The default track is the track that plays as the default of the stream session.
+The stream decision compares the end times that the early-end rules below read.
+A track whose end time the server does not know keeps its rendition.
+The client offers such a long track by replacing the stream session at the viewer's position.
+The new stream session plays the long track as its default track.
+An audio track that has a rendition and ends early, as the rules below decide, is encoded and padded up to the media end.
+A dependent track has no rendition, so it never moves the media end of an HLS stream session.
+A track that the client offers only by replacing the stream session has no rendition in that stream session either (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-restart-tracks[ADR 0043]).
+That track plays in a new stream session, and the new stream session reads a media end of its own.
+
+*Why a long track gets no rendition:* A copy cannot pad.
+A rendition for a track that ends a segment or more after the video and the default track would make every playlist of the stream session run to that track's end.
+The video and the default track would then lose their copies for the whole title, for every viewer, because only an encode can hold the last picture and pad silence.
+A copied E-AC-3 default track with Atmos would lose its objects.
+A TrueHD or DTS default track could be padded only by an encode to another codec, because the server has no encoder for either codec.
+Ending the stream session at the end of the video and the default track would cut the long track instead, and the viewer would lose that track's last sound.
+Offering the long track by a new stream session keeps both copies and cuts no track.
+A viewer who switches to the long track waits for the new stream session, as a viewer who switches to a TrueHD or DTS track already does.
+
+A direct-play stream session delivers every track of the file, so its media end is the latest scanned end time of the chosen video stream and of every audio stream of the file.
+Its player can switch to another audio track inside the file, and the byte-range requests that the server sees do not show which audio track plays.
+A client whose player switches audio tracks in place, such as Safari's player and AVPlayer, names the audio track that plays in each timeline report (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc#decision-every-audio-track[ADR 0045]).
+Until a timeline report names an audio track, the server measures the watch progress of a direct-play stream session against the media end, because any audio track can be the one that plays.
+Once a timeline report names an audio track, the server measures watch progress against the later scanned end time of the chosen video stream and of that track.
+The rules below for the container's duration and its allowance of 1 s apply to that end as well.
+
+Every variant of the stream session advertises the media end, whether it copies or encodes.
+Each media playlist ends there, whether the playlist belongs to a variant or to an audio rendition.
+Each job attempt carries the media end as the advertised end.
+A player that changes variant near the end therefore finds the same end in both playlists.
+A player that switches audio rendition near the end also finds the same end in both playlists.
+An encode holds its last picture and pads its audio up to the media end, as the rules below describe.
+A copy cannot pad, so its playlist lists the media through the end of the delivered stream that ends last.
+A healthy file whose audio outlasts its last picture is therefore never advertised short.
+A stream session reads the scanned end times when it starts and keeps them, so an end time that the server stores later changes only later stream sessions.
+
+While no scan has read the end time of each delivered stream, the media ends at the container's duration.
+Only a scanned end time moves the media end.
+An end time that the header states for a stream does not move it, because a stream's header is no better evidence than the container's.
+An end time that a job attempt learned does not move it either.
+An attempt's FFmpeg can stop at a read error and still exit with status 0, where a scan fails (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032]).
+A learned end time keeps its earlier uses: it fills an end time that the header does not state, for the rules below and for seeks.
+
+The container's duration also stands while it runs less than 1 s past the scanned end.
+A healthy file's container duration can run a little past its packets.
+For a synthetic Matroska file that states no duration, ffprobe estimated 10.115 s from the bitrate, about 0.1 s after the last audio sample, and the worker reports ffprobe's duration as the container's duration.
+A file that is cut short by less than 1 s is therefore advertised up to 1 s too long, and an encode pads that time.
+A scanned end past the container's duration replaces the duration, because that header understates the file or states no duration.
+
+A keyframe packet scan counts an audio stream's last packet at the stream's longest packet duration, plus a margin of 2 ms or two ticks of the stream's time base, whichever is longer (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032]).
+A packet can state less time than its samples last, so the latest end among an audio stream's packets can lie a few milliseconds before the stream's last sample.
+With the pinned FFmpeg, that end lay 0.29 ms before the last sample of a FLAC track in a synthetic Matroska file, and 3.67 ms before the last sample of an AC-3 track.
+When the stream's longest packet states a whole frame, the scan's rule puts each audio end time after the last sample, by at most one packet and the margin.
+An encoder writes a whole frame in every packet but the last, so only a stream that a copy joined from pieces shorter than one frame each can break that condition (ADR 0032).
+The scan leaves out the end time of an audio stream with fewer than two packets that state a duration, because the rule then has no whole frame to count.
+The media end counts up to the next whole millisecond, which is the unit of the segment list.
+A media end that comes from scanned end times therefore never lies before the last sample of such a stream.
+A container's duration that stands beside the scanned end runs past the scanned end, so that duration never lies before the last sample either.
+Once a scan has read the end time of every delivered stream, no media playlist therefore ends before the last sample does, apart from two kinds of joined stream.
+The first kind was joined from pieces shorter than one frame.
+The second kind has packet times that overlap, as a join of clips whose times overlap at each edit can have.
+The producer rebuilds a copied track's times from its sample counts and restarts the sum only at a gap (<<decision-audio>>), so such a copy runs past the packets' last end, and the samples past the media end join no segment.
+Both kinds are rare in a file that one encoder or muxer wrote in one pass, and this decision accepts that gap for them.
+An encode fills the time between the last sample and the media end with silence.
+A copy's last segment then states up to that much more time than its media holds.
+Before that scan, the media end is the container's duration, as before this amendment.
+A start position must lie before the media end.
+A playback token stays valid through the media end.
+Watch progress is measured against the media end, apart from a direct-play stream session whose timeline report names an audio track, as described above.
+A file that is cut short therefore completes when playback reaches its real end.
+
 These rules apply to a stream that ends early:
 
-* When an audio stream ends at least one segment before the video, that audio stream is encoded and padded with silence up to the advertised end.
+* When an audio track that the stream session delivers ends early, that audio track is encoded and padded with silence up to the advertised end.
 The stream is encoded even when the stream session copies the video.
 An attempt that starts after the audio stream's end encodes generated silence for that stream.
 Every attempt therefore carries the same tracks, and no playlist needs `EXT-X-GAP`.
 An attempt that carries only generated silence writes the same initialization segment as the variant's other attempts, because the server's comparison stays strict.
-* When the video ends at least one segment before the audio, the video is encoded and holds its last picture up to the advertised end.
+* When the video ends early, the video is encoded and holds its last picture up to the advertised end.
 The video is encoded even when the stream session would otherwise copy it.
 The held picture is the last picture that the video filters make from the source, after deinterlacing and scaling, repeated at the output frame rate.
 No repeated picture passes through the deinterlacer again.
 The encoder forces a keyframe at every segment start, so every segment after the video's end opens at a keyframe.
 An attempt that starts after segment 0 in a held encode seeks to the last stored source keyframe at or before 0.5 s ahead of the earlier of its first segment's start and the video's last keyframe, the shape that a copy's seek already has.
 So an attempt that starts past the video's end still decodes the last picture, even in a source with no index, such as MPEG-TS, or one that is cut short.
-Until an index-less source's keyframe scan finishes, the server stores no keyframe for it and sends the fixed read-back instead (<<decision-seek>>).
-A read-back past the video's last keyframe decodes no picture, whether it lies past the video's last frame or between that frame and the last keyframe.
-The held encode then finds the last keyframe itself, inside the same attempt.
-It reads the video's packets, without decoding them, over intervals that run back from the read-back, each twice as long as the one after it, the first one read-back distance long.
-Each step reads only its own interval, and the search stops at the first interval that holds a keyframe: the last keyframe in that interval is the video's last keyframe.
-The search then goes on the same way to the last keyframe at least 0.5 s before that one, or the video's first keyframe when none lies that far back, and the attempt reads from there.
+Until an index-less source's keyframe scan finishes, the server stores no keyframe for it, and the worker finds the keyframe that the attempt reads from (<<decision-seek>>).
+A held encode's first scan reads to 1 s past its first segment's start, to see whether the video goes on there.
+When no video packet decodes at or after that start, the video ends before the first segment, and the attempt holds the video's last picture.
+The first keyframe that the search then finds is the video's last keyframe, because each interval lies before the one after it.
+The search goes on the same way to the last keyframe at least 0.5 s before that one, and the attempt reads from there, or from the source's start when none lies that far back.
 So the deinterlacer sees the same history before the held picture as in an attempt that read from a stored keyframe.
-The search reads at most about twice the source that lies between that keyframe and the read-back, which a long tail without video can make large on slow storage.
+The search reads at most about twice the source that lies between that keyframe and the first segment's start, which a long tail without video can make large on slow storage.
 The worker therefore reports the bytes that the search has read as progress, and each report that advances them restarts the server's stall clock, as advancing output does.
 The attempt then decodes the last picture and holds it, and it reports the video's end time like any attempt that read the video's last sample.
-Only a video with no keyframe before the read-back fails the attempt, as a transcode failure.
 
 Every encode may carry the filters that hold the last picture and pad the audio, trimmed at the advertised end, whether or not the probe shows a stream ending early.
 A source that is shorter than its probe says, or whose header states no end time, is therefore padded inside the attempt that finds the early end, with no second attempt.
@@ -1203,6 +1613,13 @@ A lossy encoder can code its last frames before the real end differently, becaus
 That change to the last decoded frames is the one loss that padding can cause.
 A copied stream stays bit-identical to the source and is never padded.
 
+For multiplexed HLS, link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064] replaces the previously accepted silent-tail limitation when the selected audio's end is known from its header or a scan.
+With 6 s segments, keyframes at 0 s, 6 s and 12 s, video ending at 15.5 s and copied audio ending at 10 s, playback now ends at 12 s.
+The final segment carries picture after its last audio sample, but the wholly silent segment that would start at 12 s is never advertised.
+The worker cuts the video at the chosen boundary, keeping the copied audio's bytes.
+An unknown end retains this ADR's failed-copy recovery to a padded encode.
+Audio-rendition layouts retain their own rules; a copied rendition whose final segment has no audio can still encounter the player limitation described in <<decision-segment-list>>.
+
 No media segment takes in audio past its own interval's end (<<decision-audio>>).
 In an encode, the held picture's keyframes keep opening segments after the video's end, so each interval's audio goes into that interval's segment.
 Each segment's audio therefore stays within one interval, well inside the segment cap, however long the tail.
@@ -1212,7 +1629,8 @@ A source can also end before the media segments that the playlist advertises, fo
 When that happens, the worker fills an encoded variant's advertised segments past the real end with the held picture and silence.
 Every advertised segment is served, and the player ends at the advertised end.
 "Source ended early" is a typed report on a completed attempt, not a failure.
-The report names the last segment that holds source media, and it lists each stream that still had media that no delivered segment carries.
+The report names the last segment that holds source media, and it lists each stream that still had media before the advertised end that no delivered segment carries.
+The attempt knows the advertised end, because every job attempt uses the stream session's segment list.
 The server spends no replacement attempt on an attempt that reports an early end, never treats it as a stall, and never starts an attempt past the last segment that holds source media.
 A padded segment answers a request past the real end.
 When no padded segment is stored yet, the server starts an attempt at the last segment that holds source media, and that attempt pads forward.
@@ -1221,10 +1639,21 @@ An attempt that starts after every source sample anyway completes with the repor
 Padding past a source's real end applies to encoded variants only.
 A stream copy cannot be padded in its own codec.
 An encoded tail cannot join a stream copy either, because the server refuses an attempt whose initialization segment differs.
-A copy's last segment takes no audio past its interval's end, and the copy's report says whether a source stream still had media after that segment.
+A copy's last segment takes no audio past its interval's end, and the copy's report says whether a source stream still had media after that segment and before the advertised end.
 That report settles the short-copy rule where the probe has no end time for the stream.
-A copied variant that runs short is a format error when some source stream still has media after the copy's last segment.
-When the whole source has ended by the copy's last segment, playback ends normally at the real end, with no encode and no format attempt (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
+A copied variant that runs short is a format error when some source stream still has media after the copy's last segment and before the advertised end.
+Media past the advertised end never counts, because no stream session delivers media past its media end.
+A track that the stream session does not play can have such media, for example when the container's duration understates that track's end.
+When the whole source has ended by the copy's last segment in that sense, playback ends normally at the real end, with no encode and no format attempt (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
+A copy also runs short by time.
+The check by time uses the completed attempt that produced the copy's last segment.
+For each stream that the stream session delivers, the server takes the end time that this attempt reports.
+Those streams are the chosen video stream and each audio track that the stream session delivers, whether the copy multiplexes the track or an audio rendition carries it.
+For a stream whose last sample this attempt did not read, such as an audio stream that ended before the attempt began, the server takes the end time or the end bound that it already stores for that stream and the same source snapshot instead.
+When every delivered stream has such an end, and the latest of those ends lies more than 1 s before the advertised end, the copy runs short, even when the copy produced every advertised segment.
+A copy produces every advertised segment and still runs short when the slots after the media's real end hold no keyframe and merge into the copy's last segment (<<decision-segment-list>>).
+The real end is then the latest of those ends, and ADR 0052's normal end starts there.
+An end bound never lies before the stream's real end, so the normal end never starts before the media ends.
 The server tells the client where the real end is, and the client ends playback there.
 In Auto, the format recovery of https://github.com/streamarr/streamarr-server/issues/401[streamarr/streamarr-server#401] moves playback to an encoded stream session, which pads.
 In Original, the same format recovery moves playback to an encoded stream session, and the playback choice changes to Auto (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
@@ -1243,6 +1672,42 @@ In a 64 s video with 84 s of audio, no keyframe opened the segments after the vi
 Answering 404 for those segments broke hls.js, AVPlayer and WebKit's native player.
 With a padded source standing in for the worker, a held last frame played to 84 s in hls.js in four browsers, in WebKit's native player and in AVPlayer, with two runs each.
 With audio renditions, AVPlayer played to the end with silence padding and with `EXT-X-GAP`, in 3 runs each, but `EXT-X-GAP` left hls.js stuck on the iPhone.
+
+*Why a copy also runs short by time:* A count of segments misses a copy whose last segment spans the empty slots after the media's real end.
+Take a file that no scan has read, whose container states 24 s, whose header states that the video and the audio both end at 4 s, and whose index lists keyframes at 0 s and 2 s, in 3 s slots.
+Neither stream ends early, so the video copies, and the slots from 3 s to 24 s merge into segment 0.
+The copy produces segment 0 with 4 s of media, no segment is missing, and the client would never learn the real end.
+The end times that the attempt reports come from the packets that the copy delivered, not from a header, so the check needs no segment start that is not a keyframe.
+The margin is 1 s because the media end's allowance already lets a copy be advertised up to 1 s past its scanned end (<<decision-media-end>>).
+A smaller margin would end more healthy copies before their advertised end.
+A scanned audio end can also lie past the stream's last sample, by up to one packet plus 2 ms or two ticks of the stream's time base, whichever is longer (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-9[ADR 0032]).
+A healthy copy whose container's duration runs nearly 1 s past the scanned end can therefore still run short by time.
+Playback then ends normally at the real end, so the viewer loses no media.
+
+*Why a delivered stream ends early only before both ends:* The player receives only the stream session's own tracks: the chosen video stream and the session's audio stream.
+Every media playlist of the stream session runs to the media end, and a copy can neither hold a picture nor pad audio.
+A copied stream that ends a segment before the media end would therefore leave the playlist's last segments without that stream.
+So the rule compares each delivered stream with the media end, the end that the playlist advertises.
+Where a scan has read the end times, the second end counts only the two delivered streams, so the rule then compares the two delivered streams with each other.
+An audio track that the session does not play then never refuses a copy of the video, as decided on 2026-11-11.
+Such a track can't leave sound without a picture, because the player never receives the track.
+Holding the last picture for such a track would encode the video for sound that nobody hears.
+
+*Why a long track loses its rendition beside a copied video:* A player switches between renditions without a new stream session, so no switch between renditions makes the decision again.
+A rendition that ran a segment or more past a copied video would play sound after the picture ended, inside segments that the playlist advertises.
+Counting every rendition toward the video's second end would avoid that, but one long track, such as a commentary that runs past the credits, would then encode the whole video for every viewer.
+Offering that track by a new stream session keeps the copy for every viewer who does not choose that track.
+The new stream session makes the decision again for the chosen track, so other audio tracks still never refuse a copy of the video.
+A rendition is still checked against every delivered stream, because the player can switch to it without a new stream session, and a copy of it cannot pad up to the media end.
+
+The rule also compares each delivered stream with the latest end time that the server knows for a stream, because a container's duration with no stream behind it holds no media.
+An encode for that time would add only a frozen picture and silence.
+A copy that runs short after every stream has ended already ends playback normally at the real end (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc#decision-short-copy[ADR 0052]).
+So a container's duration that runs past the end of every stream never turns a copy into an encode by itself.
+
+Comparing the two delivered streams only with each other, while only the header states their end times, advertised a copy past its media in the review of https://github.com/streamarr/streamarr-server/pull/930[streamarr/streamarr-server#930].
+With a 10 s video and English track beside a 17 s French track, in 6 s segments, a session on the English track copied the video and advertised 17.023 s, while its segments held video up to 10.040 s and audio up to 10.008 s.
+When the video was encoded for another reason, the copied English track left the last segment, from 12 s to 17 s, without audio.
 
 *Why no segment takes in audio past its interval's end:* When the segment that holds the last keyframe took in the audio after it, that segment held 24 s of audio in the 64 s case and the segments after it never arrived, although the attempt completed.
 With 1,764 s of 6-channel audio, that one segment held 1,704 s of audio and arrived after 44.7 s, past the 22 s that the server waits for a replacement attempt's first segment.
@@ -1295,22 +1760,23 @@ A replacement attempt's `JobAttemptStarted` can reach the server before the `Job
 *Why:* Draining the pipe lets FFmpeg finish its flush inside the grace period, where a pipe nobody reads would hold FFmpeg until the forced kill.
 
 [[decision-waits]]
-=== Four waits bound an attempt's progress
+=== Three waits bound an attempt's progress
 
-Four waits bound an attempt's progress, and a stop takes precedence over each.
-Three have their own configured bounds, and the exit wait reuses the stop's grace period.
+Three waits bound an attempt's progress, and a stop takes precedence over each.
+Two have their own configured bounds, and the exit wait reuses the stop's grace period.
 
 * An encoder-stall watchdog fails the attempt when no byte has arrived from the pipe within the stall threshold while the reader was reading.
 It measures liveness only by bytes on standard output, never by standard error or by the process being alive.
 When the watchdog fires, the worker sends FFmpeg SIGTERM and waits for the process to exit.
 If FFmpeg has not exited when the stop's grace period expires, the worker sends SIGKILL and waits until the process exits.
-* A readiness wait fails the upload when the gRPC stream has not reported `isReady` within its bound.
-* For each upload, the worker starts the acknowledgment deadline when it sends the first byte.
-The upload fails if the server has not acknowledged the segment when that deadline expires.
-A segment that waits for a call under the server's per-worker upload limit waits at most the same timeout before its call opens (<<decision-upload-queue>>).
-* An exit wait starts once the pipe has ended and the server has acknowledged the last segment.
+* Each upload call carries a gRPC deadline, the worker's upload deadline, from the call's opening to the server's acknowledgment.
+The worker sends a chunk only when the call is ready for it, and the upload fails when the deadline expires first.
+A segment that waits for a call under the server's per-worker upload limit waits at most the same length of time before its call opens (<<decision-upload-queue>>).
+* An exit wait starts once the pipe has ended and the server has acknowledged the complete segment already being delivered, if any.
+Segments that still need end of file to close remain held until FFmpeg exits cleanly.
 FFmpeg must then exit within the stop's grace period.
-This wait watches the process, not the pipe.
+After a clean exit, the producer closes and delivers the held final segments under their usual upload deadlines.
+The exit wait watches the process, not the pipe or those final uploads.
 If FFmpeg has not exited when this wait expires, the producer fails the attempt with the named reason `PROCESS_DID_NOT_EXIT` and ends FFmpeg as it ends a stalled process.
 If the output is truncated, the producer keeps the `TRUNCATED_OUTPUT` failure even if FFmpeg also exceeds the exit deadline.
 A stop recorded during this wait takes precedence over both `TRUNCATED_OUTPUT` and `PROCESS_DID_NOT_EXIT`.
@@ -1344,7 +1810,7 @@ A job attempt that copies the video expects two segment caps.
 A producer's allocations use the producer's reservation first, without counting the bytes twice.
 Allocations beyond the reservation use the worker-wide budget's unreserved bytes, up to the producer's own budget of two segment caps.
 When the unreserved bytes run out, the producer waits only while one of the worker's segments is queued or uploading, because only a delivered segment frees memory.
-That wait ends at the upload acknowledgment timeout.
+That wait ends at the upload deadline.
 When no segment is queued or uploading, or the wait ends, the producer fails the job attempt with `JOB_ATTEMPT_FAILURE_WORKER_MEMORY_FULL`.
 A job attempt that encodes video fails with `JOB_ATTEMPT_FAILURE_WORKER_MEMORY_FULL` before FFmpeg starts when the worker-wide budget cannot hold the job attempt's expected output.
 `JOB_ATTEMPT_FAILURE_WORKER_MEMORY_FULL` says that this worker's output budget is full, and another worker may start the job.
@@ -1508,6 +1974,8 @@ The 2 s spacing of exact starts covers the copied audio that common sources carr
 The slots after such a copy's last keyframe merge into its last segment, which then holds every audio sample after the video's end, up to the segment cap.
 The attempt reports the video's end, and the server stores it, so the next stream session for the file encodes the video and holds its last picture.
 How the first stream session avoids that segment, for example by reading the video's end from the measured packets or by ending the copy at the video's end, stays open.
+* Compare the learned end bound of the session's audio stream with the second end of <<decision-early-ends>>, as well as with the media end.
+No server code compares a learned end bound yet, so that choice waits until someone builds the comparison.
 
 * Restrict ADR 0019 replacement attempts to the same encoder backend (issue https://github.com/streamarr/streamarr-server/issues/398[streamarr/streamarr-server#398]).
 Until workers advertise their encoders, the server rejects differing inits without requiring the same backend at dispatch time.
@@ -1541,6 +2009,9 @@ Reading the list from a file stays rejected under Rejected Alternatives.
 The proofs of concept measured pacing and one retention budget, but did not measure whether each producer and the worker as a whole stay within the budgets this decision requires.
 * Use a fragmentation target shorter than 250 ms.
 A later experiment may still adopt a shorter target, and this decision does not rule one out.
+* Shorten the time during which encoded attempts search for their keyframe.
+Running a file's keyframe scan sooner once a stream session plays it, or keeping its stored keyframe positions when the file is probed again, would let more attempts seek to a stored keyframe.
+Neither changes what an attempt delivers, because the worker checks every such read either way.
 
 == Consequences
 
@@ -1575,6 +2046,11 @@ SVT-AV1 showed no difference while it stayed under its bitrate cap.
 The player checks in the Evidence measured junction audio under the seek one period early and under the seek to the boundary, not under the decode-only early-start seek.
 The merge gate of issue https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502] requires every junction to play in real players without a stall, a hole or a repeated picture.
 * A seek attempt on a worker with VideoToolbox or NVDEC decodes in hardware, which leaves more of the worker's CPU for encoding.
+* The hardware-decode recipe of a seek attempt depends on the source's codec family and on the hardware decoder: HEVC on NVDEC and on VideoToolbox runs without the leading-picture filter, and every other hardware decode of a seek attempt runs behind it.
+The exception rests on two checks that FFmpeg's HEVC decoder makes (<<decision-hardware-decode>>).
+Each upgrade of the pinned FFmpeg build therefore re-runs the worker test that pins both checks, with the NVDEC cases on a host with an NVIDIA GPU and the VideoToolbox cases on an Apple silicon Mac.
+The test gains its VideoToolbox cases when the worker starts to decode seek attempts on VideoToolbox.
+A hardware case passes only when the case shows that the hardware decoder, not a software decoder, decoded the case's pictures.
 * A segment closes about one fragmentation target after its boundary in media time.
 With the previous worker, FFmpeg renames the segment file at the boundary itself.
 Wall-clock delivery further depends on encoder speed and on back-pressure from the server.
@@ -1588,8 +2064,15 @@ With FFmpeg's fragments, 40 of 42 such runs from 0 failed fatally before playing
 * A stream-copy replacement attempt whose first fragment holds the boundary keyframe inside it now delivers its first segment whole.
 With the previous producer, that segment lost 2 s of video, and Chromium, WebKit and AVPlayer each lost 24 to 26 frames at the junction.
 With rebuilt segments, none of them lost a frame there.
-* A source whose audio or video ends at least one segment early plays to its end in every player, because the early-ending stream is encoded and padded.
-A stream session that copies such a source's video still encodes an early-ending audio track, and it encodes early-ending video.
+* A stream session whose video or audio stream ends early plays to its end in every player, because the early-ending stream is encoded and padded.
+A stream session that would copy the video still encodes an early-ending audio stream, and it encodes early-ending video.
+* A copied audio stream that ends less than one segment before the media end is never padded.
+When a segment starts at or after that stream's end, the segment carries no sound of that stream, and a player can stall or stop there (<<decision-early-ends>>).
+* A copy of a file whose container's duration runs at least one segment past the end time of every stream is advertised up to that duration.
+The copy runs short after every stream has ended, by a missing segment or by time, and playback ends normally at the real end (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc#decision-short-copy[ADR 0052]).
+* In a file whose container's duration runs at least one segment past the end time of every stream, the server can encode the video for another reason, such as a picture limit.
+The encode then holds the picture up to the container's duration.
+When the session's audio stream is a copy, the audio stops at its own end, so the segments after the audio's end carry no audio.
 * A lossy encode that carries the padding can code its last frames before the source's real end differently, so its last decoded frame can differ from the encode without padding.
 A lossless encode decodes to the same samples, and a copy is never padded.
 * No segment holds audio past its own interval, so the segment that holds the last keyframe arrives on time whatever the audio tail's length, except in the case that <<explicitly-deferred>> lists.
@@ -1616,13 +2099,22 @@ The frame-count GOP and the output rate therefore cannot disagree.
 At 3 s segments the server must hold every segment request for less than 3 s, because macOS AVPlayer abandons a request after one target duration without a byte.
 * Until merged segment lists arrive, a stream session that only copies keeps 6 s segments, and a copied variant in a stream session that also encodes is encoded when its keyframes do not fit the 3 s grid.
 Once merged segment lists arrive, every stream session uses 3 s slots, and a stream copy's playlist advertises segments of different lengths.
-* A source whose keyframes lie further apart than one segment is copied instead of encoded, unless a measured merged segment would exceed the segment cap or an encoded output of the same stream session can't be bounded within it.
+* A source whose keyframes lie further apart than one segment is copied instead of encoded, unless a merged segment's measured size or estimate would exceed the segment cap, or an encoded output of the same stream session can't be bounded within it.
 A stream session that offers a copy beside encoded variants therefore needs encodes whose rate control enforces a maximum rate, and the rate-control choices that ADR 0044 defers must provide one.
-Without a measurement, a copy whose merged segment exceeds the segment cap fails at that segment, and a new format attempt encodes on the plain grid under ADR 0052.
+A copy without a measurement can still have a merged segment that exceeds the segment cap while the segment's estimate does not.
+That copy fails at that segment, and a new format attempt encodes on the plain grid under ADR 0052.
+* A file without a measurement whose copy has a segment estimate over the segment cap is encoded until a bitrate scan measures the file.
+A file that no bitrate scan measures stays encoded.
 * An encoded variant that shares a merged segment list encodes a whole merged segment before it publishes that segment, so a seek or a switch into a long merged segment waits longer for its first picture.
 The server keeps a producer while its reported output advances, and each client's segment wait grows with the segment's length, so neither fails a healthy producer.
 * In a stream session with a copied variant, every variant's last segment can last up to twice the period when the grid's final interval holds no source keyframe.
 * The server encodes a source until it knows the source's keyframe positions, so a file without a usable container index is encoded until its keyframe scan finishes.
+A later probe of the unchanged file keeps those positions until its own keyframe packet scan replaces them (link:0032-media-file-probe-results-are-persisted.adoc#kept-keyframe-positions[ADR 0032]).
+* While a file has no stored keyframe positions, an encode from a later segment starts FFmpeg only after the worker's search.
+On storage that read about 80 MB/s, FFmpeg then started 1.05 s after the start command with keyframes 2 s or 10 s apart, 1.8 s with 20 s and 5.6 s with 60 s, against 15 to 19 ms for the read from one period before (<<evidence-keyframe-search>>).
+With keyframes 20 s or 60 s apart, the read from one period before delivered no media segment at all.
+With a stored keyframe, the check starts the attempt's FFmpeg after 273 to 297 ms, about as late as the held encode's landing check that it replaces.
+* A seek whose read still opens its first segment late ends the stream session, and the viewer chooses another point, instead of watching one picture freeze while the audio plays on.
 * A keyframe-verified encoder's segments hold one keyframe instead of the two that most segments hold under the floored GOP.
 Other encoders keep the extra keyframe until they are verified.
 libx265 qualified once the worker closed libx265's GOPs.
@@ -1649,7 +2141,7 @@ Both rules stay after the runtime update of worker issue https://github.com/stre
 On a plain grid, only a media file longer than 18.7 hours at 3 s segments, or 35.6 hours at 6 s segments, has such a variant.
 * Switching H.264 to fMP4 removes the parameter sets that MPEG-TS carried in each media segment.
 The server instead serves the stored init with later segments and, once workers advertise their encoders, requires replacement attempts to use the backend that produced that init.
-* The upload loop gains `isReady` flow control, a readiness bound and an acknowledgment deadline.
+* The upload loop gains `isReady` flow control and a gRPC deadline on each upload call.
 No count of job attempts bounds the worker, and the worker-wide memory budget guards the worker (<<decision-memory>>).
 * AAC stream copies gain an explicit `aac_adtstoasc` filter that the HLS muxer inserted on its own.
 Without this filter, every MPEG-TS source with AAC fails to copy under the new muxer flags.
@@ -1666,7 +2158,7 @@ The producer must both drain the pipe and cancel the upload.
 * A worker can run more job attempts than the server accepts upload calls from it, and none of them fails only because more segments are ready than the per-worker limit (<<decision-upload-queue>>).
 The worker contract gains `WorkerSessionAccepted.segment_upload_limit` and the `SegmentUploadLimitReached` marker, and a worker that reads neither fails a job attempt on every refusal, as before.
 * While its segment waits for a call, a job attempt uploads no chunk, and its output stops advancing once the producer's budget is full.
-ADR 0019's stall threshold can therefore end a long wait before the upload acknowledgment timeout does, and the server then replaces the job attempt as stalled.
+ADR 0019's stall threshold can therefore end a long wait before the upload deadline does, and the server then replaces the job attempt as stalled.
 * A segment refused in the window after a canceled upload opens its call again when another of the worker's calls ends or when its back-off expires.
 While none of the worker's calls ends, it can wait up to one back-off longer than it would if the server freed its place at the cancel.
 * A MoQ proof of concept needs `separate_moof`, a smaller fragmentation target and a publisher adapter, not a second producer.
@@ -1723,13 +2215,40 @@ A keyframe scan does not run during playback (link:0032-media-file-probe-results
 * Stepping the read-back back by its own distance in each replacement attempt spends one failed attempt per step, so a resume far past the video's end exhausts the replacement budget.
 * Reading from the last keyframe that the search finds, without the 0.5 s of history, gave a deinterlacer no frame before a last picture that is itself a keyframe, so the held picture could differ from the one that an attempt from a stored keyframe holds.
 * Letting the search run without a progress report leaves it to the startup budget, which a long tail without video on slow storage can outlast, and every replacement would repeat the same search.
-* The held encode's search for the last keyframe does not reopen the rejected worker-computed read-back above, because it reads from keyframes that the worker finds in the source.
-The read-back therefore serves only until an index-less file's keyframe scan finishes.
+* Stopping a check on copied audio a margin past its read end rejects positions that hold a picture in a file whose video is written far behind its audio.
+FFmpeg wrote such a file from 6 s of video and 120 s of audio in MPEG-TS, with the video after 4.1 s written after the audio at 110 s.
+With a 10 s margin, the check of the keyframe at 4 s stopped before the packets that its decoder needed.
+* Keeping the end of the file as the bound of a check whose video ends first: every such check reads the whole audio tail.
+* Waiting at the video's end until the copied video covers every presentation time from the read's keyframe that presents by the search time to the video's end, so that a recovery point's picture always appears.
+Some reads that start at an IDR picture in MPEG-TS with B-frames would then wait for packets that FFmpeg passes on only at the end of the file, and read the whole audio tail.
+* Stopping at the video's end only a read that holds no keyframe: a read from the video's last keyframe, whose picture the decoder shows only when its input ends, would then read the whole audio tail.
+* Checking a read again without the stop at the video's end, after that stop rejected a read with a keyframe that presents by the search time: the second check reads the whole audio tail and adds an FFmpeg start.
+* The worker's keyframe search does not reopen the rejected worker-computed read-back above, because it reads from keyframes that the worker finds in the source.
+* Keeping a fixed read-back for a file without stored keyframes, whether the worker computes it, as it did, or the server sends it, as this decision had said: an MPEG-TS or MPEG-PS seek to a fixed time lands inside the GOP before the keyframe that fills the first segment's start once keyframes lie more than the read-back apart.
+The attempt then loses pictures and still completes, and no read-back length covers every source.
+* Reading every encoded attempt from the source's start, or holding the attempt until a scan of the whole file stores its keyframes: both read everything before the first segment while the viewer waits.
+A resume an hour into a film would read an hour of source first.
+On a 2 h, 25 GB synthetic MPEG-TS source, a decode from the start to 1 h reads 12.6 GB, and a whole-file scan reads 25.16 GB, which take about 114 s and 229 s at 110 MB/s.
+* Running the search as a separate probe job before the attempt: the probe runs the same scans plus a round trip, and the server would wait for its result before it dispatches the attempt.
+The probe could run on another worker whose cache holds none of the file and whose demuxer lands elsewhere, and the attempt would still need its own check.
+* Sending the stored seek position and the keyframe search time as alternatives, a oneof: the worker could not check the stored position's read, and a seek to a stored decode time that FFmpeg reads from the packet after the keyframe lost every picture before the next keyframe.
+The contract's breaking-change check also refuses to move an existing field into a oneof.
+* Moving the choice between a stored keyframe's presentation and decode time into the worker, with the server sending the stored keyframes near the first segment as hints: the server's choice gave every picture in 200 of 200 measured attempts, and the check catches the reads that miss, so that path is not reworked.
+* Trusting a seek that lands at or before the keyframe without decoding: a recovery point's first picture comes after the refresh, so such a read can still open the first segment late.
+* Copying the read's packets into the decoded picture's own output, to end a late read early: FFmpeg's muxer writes nothing until every output stream's encoder has its first frame, so the copied packets arrive only with the picture, or never.
+* Having each job attempt report the keyframes it read, for the server to store: the stored positions come from the keyframe scan, whose completeness rules a partial report would have to meet (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+The search does not need stored positions to be correct.
 * Handling stream sessions whose attempts run on different worker versions, by adding the worker version to the affinity key or a recipe version to the worker's capabilities, handles a case that cannot occur while Streamarr has no production instances.
 * Decoding every seek in software, or only the seeks of open-GOP sources, keeps the CPU cost of software decoding.
 That cost was 4.26 to 4.28 s against 0.84 to 0.97 s for one 1080p replacement attempt on the M1 Max.
-* Keeping software decode on Linux until https://github.com/streamarr/streamarr-transcode-worker/issues/14[streamarr/streamarr-transcode-worker#14] would delay a decoder whose H.264 and HEVC output already matched software decoding bit for bit.
-* Running NVDEC without the leading-picture filter would give the two platforms different recipes, while the filter changed no NVDEC output frame in 77 pairs of runs.
+* Keeping software decode on Linux until https://github.com/streamarr/streamarr-transcode-worker/issues/14[streamarr/streamarr-transcode-worker#14] would delay a decoder whose output from libx264 and libx265 sources already matched software decoding bit for bit.
+* Running H.264 on NVDEC without the leading-picture filter would give the two platforms different recipes for H.264, while the filter changed no NVDEC output frame in 77 pairs of runs.
+The NVDEC measurement behind the HEVC exception held no H.264 source.
+* Keeping the leading-picture filter for HEVC on NVDEC and VideoToolbox, so that every hardware-decoded seek attempt runs one recipe, adds a filter where FFmpeg's HEVC decoder already withholds the leading pictures that it cannot decode correctly.
+On NVDEC the filter changed none of 67 encoded outputs, and on a constructed source it removed a picture that the decoder outputs (<<evidence-hevc-nvdec-seek>>).
+On VideoToolbox it changed the pictures that reached the encoder in 1 of 394 seek cases, on the same constructed source (<<evidence-hevc-videotoolbox-seek>>).
+* Keeping the filter for HEVC on VideoToolbox alone, because VideoToolbox keeps its own reference pictures, would not help where that matters.
+On gradual-refresh streams, a seek after the only keyframe gave no picture on VideoToolbox with or without the filter.
 * Failing the attempt before closing the open segment when a fragment skips a number discards a complete, correctly numbered segment.
 In a stream copy every replacement attempt would fail at the same fragment, so none could deliver it, and in an encode a replacement attempt would encode it again.
 * Requiring recorded fixtures to match the HLS muxer's cuts would make the tests enforce that muxer's first-packet origin, which misaligns a stream-copy replacement attempt.
@@ -1755,6 +2274,47 @@ Each replacement attempt meets the same flush at the end of its input, so none c
 It cannot apply to copied audio, and FFmpeg still gives no signal that a stream has ended.
 This rejection once covered padding every attempt's audio.
 It now covers only stopping at the shortest stream: every encode may carry padding trimmed at the advertised end, because padding changes no sample that the source feeds the encoder (<<decision-early-ends>>).
+* Ending a stream session at the video's scanned end would advertise a healthy file short whenever its audio outlasts its last picture.
+A copy of a synthetic source whose audio ends at 14.083 s and whose video ends at 12.083 s was advertised to 12.083 s that way.
+* Letting every learned end time move the media end would let one failed read shorten every later stream session of the file.
+A job attempt's FFmpeg that stops at a read error exits with status 0, and the attempt reports where it stopped as each stream's end.
+* Letting a stream's header end time move the media end would cut a healthy file short when a stream header understates the stream.
+A stream header is no better evidence than the container header, and only the packets show where a stream ends.
+* Measuring a direct-play stream session against the container's duration would leave a cut file that plays by direct play never complete, and would store no progress for a file whose header states no duration.
+* Measuring the watch progress of a direct-play stream session against every audio track's end, also after a timeline report names the track that plays, would never complete a viewer who stays on a shorter track.
+With a video and a main track that end at 60 s, beside a commentary that ends at 120 s, a viewer who plays the main track to its end would read as half watched.
+* Measuring the watch progress of a direct-play stream session against the starting audio track alone would complete a viewer who switched in place to a longer track too early.
+In the same file, a stop at 55 s on the commentary would read as 92 % watched, although the viewer heard 46 % of the commentary.
+* Ending an HLS stream session with audio renditions at the later end of the video and the default track would cut short every rendition that runs longer.
+The player switches to such a rendition without a new stream session, and the rendition's media playlist ends at the stream session's media end, so the rendition's last segments would never play.
+* Giving a rendition to an audio track that ends at least one segment after both the video and the default track would make every playlist run to that track's end.
+The video and the default track would then be encoded and padded for the whole title, for every viewer, although most viewers never select that track.
+* Encoding and padding a copied audio stream whenever a segment would start at or after the stream's end would give up the audio's copy for the whole title to cover at most one segment of picture.
+An E-AC-3 track with Atmos would lose its objects, and a TrueHD or DTS track would need an encode to another codec.
+* Merging the last segments so that no segment starts at or after a copied audio stream's end was never tested in a player.
+The merge would also work only where a scan has read the audio's end, and an Apple player may still stop where the sound ends.
+* Having the worker refuse a segment that lacks the copied audio, so that the server moves playback to a stream session that encodes the audio, would spend a format attempt and replace the stream session near the end of the title.
+* Comparing the video and the session's audio stream with every stream of the file, once a scan has read their end times, would refuse a copy of the video whenever another audio track runs at least one segment past it.
+A file whose video and default audio track end together, beside a second track that runs on, would then encode its whole video, although the player never receives the second track.
+* Counting every stream of the file toward the second end, also once a scan has read the end times of both delivered streams, would let a track that the session does not play refuse a copy of the video.
+The container's duration stands as the media end while it runs less than 1 s past the later scanned end, and such a track can set that duration.
+Take 6 s segments, a video that ends at 10 s, a session audio stream that ends at 15.5 s, another audio track that ends at 16.1 s and a container's duration of 16.2 s.
+The media end is then 16.2 s, and the other track would put the second end at 16.1 s.
+Both ends would lie at least one segment past the video's end, so the server would encode the whole video for a track that the player never receives.
+Under the rule, the second end is 15.5 s, and the video copies.
+* Comparing the two delivered streams only with each other, also while only the header states their end times, would advertise a copy past its media while a track that the session does not play still has media there.
+The playlist runs to the container's duration, which that track can set, and ADR 0052 treats a copy that runs short while a source stream still has media as a format error.
+* Comparing each delivered stream with the media end alone would encode every file whose container's duration runs at least one segment past the end time of every stream.
+In a file whose container states 24 s and whose streams all end at 4 s, the encode would hold the picture and pad the audio with silence for 20 s.
+A copy of that file instead runs short after every stream has ended, and ADR 0052 ends playback there normally.
+* Moving the media end of a file that no scan has read to the later header-stated end time of its two delivered streams would keep other tracks from refusing a copy there too, but no header-stated stream end time moves the media end (<<decision-media-end>>).
+* Keeping every slot after the later known end of the two delivered streams out of the merge would let a copy run short by a missing segment.
+A copied segment list would then hold starts that are not keyframes, and a slot start such as 6 s is not a whole tick in a time base such as 1001/24000.
+The merge would also follow an end time that only the header states, and no rule says how a copy opens a slot that holds video but no keyframe.
+* Counting every audio track that has a rendition toward the video's second end would encode the whole video whenever one rendition runs a segment or more past it.
+Every viewer would lose the copy for one long track, also the viewers who never select that track.
+* Checking only the default track, and keeping a rendition for a track that runs a segment or more past a copied video, would let a viewer who switches to that track hear sound after the picture ends.
+The default track would also stay a copy while the media end runs a segment or more past the default track's end.
 * Padding only the streams that the probe shows ending early leaves a source that ends before its probe says, or whose header states no end time, without padded segments.
 The server would need a second attempt to pad what the first attempt found.
 * Letting the segment that holds the last video keyframe take in every later audio sample held 1,704 s of audio in one segment, which arrived after 44.7 s.
@@ -1814,6 +2374,8 @@ At equal VMAF, 2 s segments needed 6.0 to 16.4 % more bitrate than 6 s segments,
 Merged segment lists let every stream session use 3 s slots without encoding more sources, whatever the spacing is.
 * Bounding a merged segment's duration would encode every source with long gaps between keyframes, although each such source copies bit for bit while its merged segments fit the segment cap.
 * Checking a merged segment against the segment cap only in the worker, even when a measurement gives its size, would fail the copy at that segment, deep into playback, with a stall and a drop to an encode.
+* Estimating a segment without a measurement at 1.2 times the unmeasured cost, the factor that a copy without a peak takes for `BANDWIDTH` (ADR 0054), leaves little room for a stretch whose rate is above the file's average.
+A wrong `BANDWIDTH` makes a player choose a variant badly, while a segment over the cap fails the copy.
 * Letting each worker set and register its own segment cap would let a worker disagree with the server's upload limit, which already decides what the server accepts.
 Every worker would report the same constant.
 * Cutting a copy's segment at a frame that is not a keyframe, as FFmpeg's segment muxer does under `break_non_keyframes`, breaks the rule that every segment's video opens at a keyframe.
@@ -2025,8 +2587,10 @@ Those inits differed from the encoded runs' inits.
 * Pairing the start-0 init with a seek run's segments gave the same packets, and the same decoded frames, as that run's own init.
 * Encode and stream-copy inits differ in bitrate metadata, and a copy from an MKV source takes the source's 1/1000 time base.
 An init is therefore a property of the variant's mode and codec parameters, never of the attempt.
-* FFmpeg's demuxer presents every output 2002 ticks (83 ms) after its composition time, uniformly across attempts and independent of the init.
-That offset is the negative of the most negative composition offset the `cmaf` flag writes.
+* FFmpeg's MP4 demuxer adds to every sample's composition time the size of the most negative composition offset that it has read so far, independent of the init.
+The `cmaf` flag writes those negative offsets, and the measured encodes from the start read 2002 ticks (83 ms) late.
+The shift is equal only between outputs whose most negative composition offsets are equal.
+A seek attempt that delivers one or two pictures holds no negative offset, so that demuxer reads it one or two frames earlier than the attempt from the start, although the segments' bytes hold the same times (https://github.com/streamarr/streamarr-transcode-worker/pull/197[streamarr/streamarr-transcode-worker#197]).
 
 [[evidence-frame-rate]]
 === Frame synchronization
@@ -2155,6 +2719,252 @@ A read from the decode time 19.79 s of the keyframe before that segment landed o
 The attempt's Dolby Vision copy then held back that GOP, and its first fragment grew to 82.1 MB, over the mover's 32 MiB limit.
 * Server PR https://github.com/streamarr/streamarr-server/pull/733[streamarr/streamarr-server#733] sends the presentation time for an MP4 or MOV source and the decode time for every other container.
 * That seek passed the frame at 23 s to the encoder and forced segment 5's keyframe at 30.030 s, as the start-0 attempt did.
+
+[[evidence-keyframe-search]]
+=== The keyframe search
+
+* A diagnosis before the change ran encoded attempts from later segments through the real worker `main`, with no stored keyframe positions.
+It compared every uploaded segment's packets, and a number drawn into each picture, with the attempt from the start.
+Its 18 sources were synthetic 72 s MPEG-TS files at 320x180 and 24 fps: H.264, HEVC and MPEG-2, with keyframes 0.5 s to 20 s apart, open and closed GOPs, with and without B-frames, and one H.264 file whose I pictures between keyframes carry no recovery point.
+** Of 198 attempts that held the last picture, from segment starts 6 s to 66 s, 122 gave every picture, 32 completed with 1 to 138 of their first segment's 144 pictures missing, and 44 failed: 31 with a skipped segment number and 13 with no media segment.
+** The six sources with keyframes at most 6.5 s apart gave every picture in all 66 of their attempts.
+** Every segment after a late first segment matched the attempt from the start.
+** The same seeks from stored keyframe positions, chosen by the server's rule, gave every picture in 200 of 200 attempts.
+** A browser that played the attempt from the start up to 18 s and then a late attempt's segments froze on one picture from 18.10 s to 19.95 s while the audio played on, and it reported no stall and no error.
+* The sources were synthetic: 40 s of 64x36 video at 24 fps with keyframes 20 s apart.
+One carried H.264 and AAC in MPEG-TS, one MPEG-2 video and MP2 audio in MPEG-PS, and one H.264 in MPEG-TS whose GOPs after the first open with a recovery point.
+Segments were 6 s long, and no keyframe position was stored.
+* Worker `main` on the pinned FFmpeg 8.1.3 read from one period before the first segment:
+** From segment 3, at 18 s, the MPEG-TS attempt completed, but its segment 3 opened on the keyframe at 20.042 s with 95 of the 144 pictures that the attempt from the start delivers.
+The MPEG-PS attempt opened at 20 s with 96 of them.
+** From segment 2, at 12 s, both attempts failed with a skipped segment number.
+** From the last segment of the open-GOP source, the attempt delivered no media segment.
+* With the search, each of those attempts opened its first segment on the segment's start, with the pictures and picture times of the attempt from the start.
+The picture times came from the segments' bytes: `tfdt` plus the composition offset.
+* A stored seek position of 17.5 s on the MPEG-TS source landed inside the GOP from 0 s.
+Worker `main` completed that attempt with a late segment 3.
+The check now finds no picture by 17.5 s from that read, and the attempt reads from the keyframe at 0 s instead.
+With a search time of 20.5 s, past the keyframe at 20 s, the check passed that read, and the worker failed the attempt as a first segment that opened late and uploaded no media segment.
+* A capture cut 2 s into the first 10 s GOP of the same H.264 and AAC starts with no parameter set, so FFmpeg's probe decoded no picture in its 5 s.
+The seek to the stored decode time of the keyframe before segment 7, at 42 s, read from the packet after that keyframe.
+Without the check, that attempt failed with a skipped segment number: a keyframe opened segment 8 while segment 7 had none.
+With it, the attempt read from 3/23 s before the decode time, and segment 7 held the picture times of the attempt from segment 2.
+* x264's periodic intra refresh at 320x180 wrote a recovery point every 5 s and no IDR picture after the first.
+A decoder that started at the recovery point at 35.125 s showed its first picture at 36.708 s, after segment 6's start at 36 s.
+Without the decode, that attempt failed as a first segment that opened late.
+With it, the attempt read from the recovery point 5 s earlier, and segments 1 and 6 held the picture times of the attempt from the start.
+* At 1 fps from segment 4, and at 24000/1001 fps from segment 5, the attempts held the picture times of the attempt from the start.
+At 24000/1001 fps the first frame of segment 5 presents 0.03 s after its start, which the refusal allows.
+* In an MPEG-TS source whose timestamps jump backwards, the read from the last keyframe before segment 4, at 24 s, showed its first picture after the search time.
+The attempt read from the keyframe before, and segments 4 and 5 held the pictures of the attempt from the start.
+* A design measurement ran the scans alone, without the decode checks, on two 2 h synthetic 1080p25 H.264 and AAC MPEG-TS sources of about 25 GB, at nine seek points from 606 s to 7,140 s.
+With keyframes about 2 s apart, one scan of 16 to 29 MB found the keyframe in 25 to 31 ms on local storage.
+With keyframes about 10 s apart, three or four scans of 81 to 137 MB took 71 to 113 ms.
+At 110 MB/s and 1 ms to 10 ms per seek, those reads compute to 0.17 to 0.50 s and 0.81 to 2.24 s, whatever the seek point.
+* The table gives the time from the start command to the first media segment's upload, for an encode to 1080p with libx264 from segment 109, at 654 s, of a 900 s 1080p MPEG-TS source at 30 Mbit/s.
+FFmpeg read the source through a throttle of 110 MB/s and 2 ms per seek, about 80 MB/s in effect.
+Each cell is the median of 5 interleaved runs, with the range.
+The runs shared a 32-core Linux workstation whose load average was 5 to 18.
+
+[cols="1,2,2,2,2"]
+|===
+|Keyframe spacing |No stored keyframes, worker `main` |No stored keyframes, search |Stored keyframe, worker `main` |Stored keyframe, checked
+
+|2 s
+|1,816 ms (1,795 to 5,104)
+|2,529 ms (2,493 to 3,803)
+|1,759 ms (1,739 to 3,619)
+|1,802 ms (1,745 to 3,262)
+
+|10 s
+|1,802 ms (1,732 to 4,175)
+|3,046 ms (2,745 to 4,456)
+|1,967 ms (1,921 to 3,040)
+|2,951 ms (1,926 to 3,408)
+
+|20 s
+|No media segment
+|4,441 ms (4,297 to 6,124)
+|2,999 ms (2,801 to 4,303)
+|2,957 ms (2,899 to 3,635)
+
+|60 s
+|No media segment
+|12,637 ms (11,832 to 13,424)
+|6,657 ms (6,447 to 9,027)
+|6,600 ms (6,530 to 7,690)
+|===
+
+* Without stored keyframes, worker `main` read back one period, from 648 s, and started the attempt's FFmpeg 15 to 19 ms after the start command.
+With 20 s or 60 s keyframe spacing that read landed after the last keyframe before 654 s, and the attempt failed.
+* The search started the attempt's FFmpeg after 1.05 s with 2 s or 10 s spacing, 1.8 s with 20 s spacing, and 5.6 s with 60 s spacing.
+At 60 s spacing it scanned 91.5 s of source in four intervals before it found the keyframe at 600 s.
+* With a stored keyframe, worker `main` scanned for a keyframe before a held encode's first segment and started the attempt's FFmpeg after 264 to 286 ms; the decode of the stored position's read started it after 273 to 297 ms.
+A build that also copied that read's first packet started it after 509 to 563 ms.
+* First segment times of one build varied by up to 3 s between runs, because the encode's start shared the workstation with other jobs.
+FFmpeg start times varied by less than 0.1 s.
+
+[[evidence-hevc-nvdec-seek]]
+=== HEVC seek attempts on NVDEC without the leading-picture filter
+
+* A measurement on 2026-11-11 used the pinned FFmpeg 8.1.3 and an RTX 5090 with NVIDIA driver 615.78.08.
+* It ran the commands that the worker builds for an encode of a Dolby Vision profile 5 source to PQ with `hevc_nvenc`, from zero and as a seek attempt (https://github.com/streamarr/streamarr-transcode-worker/pull/190[streamarr/streamarr-transcode-worker#190]).
+* Each case ran three ways: decoded on NVDEC, decoded on NVDEC behind the leading-picture filter, and decoded in software.
+* The worker has no leading-picture filter yet.
+These runs used the filter of the measurements behind https://github.com/streamarr/streamarr-transcode-worker/issues/55[streamarr/streamarr-transcode-worker#55].
+That filter also drops every packet that arrives before the first keyframe.
+* Each seek attempt was compared with the attempt from zero that decoded the same way, at three points: the decoded pictures, the pictures that reached the encoder, and the encoded output.
+* Every source of the first run was synthetic: FFmpeg's `testsrc2` pattern at 1080p with a frame number drawn into each picture, encoded by libx265 as 10-bit HEVC with Dolby Vision profile 5 RPUs.
+* Those sources' keyframes were IDR pictures without leading pictures, CRA pictures followed by 2 or 4 RASL pictures, and IDR pictures followed by 3 RADL pictures.
+The sources were read from MP4, Matroska and MPEG-TS.
+* The first run held 67 seek cases.
+In 65 of them, on NVDEC and in software, the decoded pictures and the pictures that reached the encoder equalled those of the attempt from zero, with none missing.
+The encoded output of each carried the packet times of the attempt from zero and all 144 pictures of its first segment.
+* Those 65 seek attempts passed 25,488 pictures to the encoder on each decoder, and none differed from the attempt from zero.
+* In those 65 cases, the encoded pictures of the NVDEC seek attempts scored at least 44.4 dB PSNR against those of the attempts from zero, and at most 27.0 dB when one side was shifted by one frame.
+* In the sources whose RPUs differed from picture to picture, every MP4 and Matroska case matched, so each RPU stayed with its picture after the decoder skipped the RASL pictures.
+* The other 2 cases read an MPEG-TS source from a position after the keyframe's decode time, where the server sends that decode time (<<decision-seek>>).
+NVDEC and software decoding both started at the next keyframe, 0.5 s into the first segment, and delivered 132 of its 144 pictures.
+* The decoded pictures from NVDEC and from software decoding were identical in 83 of 83 runs, over 43,560 frames.
+* Behind the leading-picture filter, the encoded output of the NVDEC seek attempt was byte-identical to the output without the filter in 67 of 67 cases.
+* In the 8 cases with RADL pictures, NVDEC and software decoding both output the 3 RADL pictures, and the filter dropped them.
+Those pictures present before the first segment, so the seek attempt's output did not change.
+* With a stream copy piped into the FFmpeg that decodes, as on the path that moves RPUs (link:0013-stream-decision-architecture.adoc#reshape-rpus-starting-samples[ADR 0013]), 11 cases matched on both decoders: 22 runs, 8,928 pictures, none wrong or missing.
+Those runs did not pass through the worker's own rewriting between the two processes.
+* A second, independent check took its commands from the worker's recorded command lines and ran 31 cases on NVDEC and in software.
+It added synthetic sources with 4 slices per picture, a 2160p picture, an audio track beside the video, and RASL pictures relabelled as ordinary pictures.
+All 31 cases matched on both decoders.
+* A third, independent check ran 1,054 seek runs with its own scripts and its own synthetic sources.
+It compared the pictures before the encoder as ordered lists of time and hash, so a shift, a drop or a repeat could not cancel out.
+It added sources with 11 RASL pictures after a keyframe, 3 temporal sub-layers, a 2160p picture, a last keyframe followed by 1 to 30 pictures, and splices of two encodes.
+In no run did the seek attempt on NVDEC differ from its attempt from zero while the software-decoded seek attempt did not.
+The decoded pictures from NVDEC and from software decoding differed in 0 of 439 seek cases.
+* The differences that both decoders shared had three causes.
+An MPEG-TS seek position after the keyframe's decode time started the output at the next keyframe, or wrote no picture when no keyframe followed.
+A read-back that reached no keyframe before the first segment, on a source with keyframes 20 s apart, missed every picture between the first segment's start and the next keyframe.
+A seek attempt whose whole output was 2 pictures got packet times one frame earlier than the attempt from zero.
+* In the source of the pinned FFmpeg 8.1.3, the HEVC decoder skips a RASL slice while the CRA picture before it is the first picture after the decoder starts or is flushed (`decode_slice` in `libavcodec/hevc/hevcdec.c`).
+The skip comes before the decoder starts a picture on the hardware decoder.
+* The decoder builds each picture's reference lists before it starts the picture on the hardware decoder.
+It refuses a picture that is not a keyframe when a reference picture that the picture uses is missing (`add_candidate_ref` in `libavcodec/hevc/refs.c`).
+* The MPEG-TS seeks first read packets that were not keyframes, so the CRA picture was not the decoder's first picture there, and that refusal removed its RASL pictures instead.
+NVDEC and software decoding logged the same number of refusals, and no picture from before the first keyframe came out.
+* That refusal has three exceptions.
+The decoder generates a missing picture that the current picture does not itself use.
+After a recovery point SEI on a picture that is not a keyframe, the decoder generates the missing references and decodes the picture.
+It fills a generated reference only for software decoding, so such a picture can differ between NVDEC and software decoding.
+The decoder options `output_corrupt` and `showall` turn the refusal off, and FFmpeg's command line sets neither unless asked.
+* A check on 2026-11-13 turned the refusal off with `showall`, on NVDEC and in software, with the worker's seek options.
+The check's source was a synthetic libx265 encode of FFmpeg's `testsrc2` pattern in MPEG-TS, with a CRA picture every 50 pictures, each followed by RASL pictures.
+The seek read from the decode time of the CRA picture at 50/24 s.
+With the refusal on, the decoder output no picture before the CRA picture, and none of the 142 pictures that the decoder output differed from the attempt from zero.
+With the refusal off, the decoder also output 8 pictures before the CRA picture, and all 8 differed from the attempt from zero.
+A trim at 4 s, where the seek attempt's first segment starts, removed those 8 pictures.
+The 96 pictures after the trim equalled those of the attempt from zero, with the refusal on and with the refusal off.
+A test that compares only the pictures after the worker's filters therefore passes with the refusal turned off.
+* In the source of the pinned FFmpeg 8.1.3, FFmpeg's decoder decodes in software when a hardware decoder fails to start (`ff_get_format` in `libavcodec/decode.c`).
+FFmpeg's command line then continues without an error (`get_format` in `fftools/ffmpeg_dec.c`).
+* A check on 2026-11-13 decoded a synthetic 128×128 libx265 encode with `-hwaccel cuda` on the same RTX 5090.
+NVDEC on that GPU decodes no HEVC picture narrower than 144 pixels, so NVDEC failed to start.
+FFmpeg logged the failure and decoded all 120 pictures in software.
+FFmpeg then exited with status 0.
+Each of the 120 pictures equalled the picture that a run without `-hwaccel cuda` gave.
+With the pictures kept in GPU memory and copied to system memory by a filter, the same decode failed, because software decoding put no picture in GPU memory.
+* A constructed MPEG-TS source held keyframes at 0 and 20 s and an intra picture every 2 s between them, each marked with a recovery point SEI.
+After a read-back that reached no keyframe before the first segment, NVDEC and software decoding both output the one marked picture after the landing, and then nothing until the keyframe at 20 s.
+The seek attempt repeated that picture up to 20 s: 191 of its 432 pictures were repeats in one case, and 47 of 288 in another.
+Behind the leading-picture filter, which dropped the marked picture because it arrived before the first keyframe, the seek attempt on NVDEC delivered only the 240 pictures from 20 s on.
+Neither output equalled the attempt from zero.
+* A video stream that `hevc_nvenc` wrote with gradual intra refresh held one keyframe.
+In decode-only runs after a seek, NVDEC and software decoding each output 1 picture and then refused every picture.
+That picture differed from the decode from zero on both decoders, and NVDEC's picture differed from the software decoder's.
+The decoder had generated that picture's missing references, and it fills a generated reference only for software decoding.
+Behind the filter, no picture came out.
+* Decoded from the start, that stream gave different pictures on NVDEC and in software in 669 of 720 pictures, with or without RPUs.
+Each such picture scored at least 64.6 dB PSNR against the other decoder's.
+No libx265 source showed a difference between the two decoders.
+* Every source in which either decoder could seek came from libx265.
+The measurement held no source with a second HEVC layer, tiles or long-term reference pictures.
+It ran on one GPU, one driver and one FFmpeg build.
+It did not run an attempt that holds the last picture or a variable-frame-rate source.
+
+[[evidence-hevc-videotoolbox-seek]]
+=== HEVC seek attempts on VideoToolbox without the leading-picture filter
+
+* A measurement on 2026-11-11 repeated the NVDEC measurement (<<evidence-hevc-nvdec-seek>>) on an Apple M1 Max with macOS 26.6.2.
+It used the macOS arm64 binary of the pinned FFmpeg 8.1.3 build (link:0029-pin-jellyfin-ffmpeg-releases.adoc#decision-macos-pin[ADR 0029]).
+* It ran the worker's seek-attempt commands with VideoToolbox decoding added.
+The worker has no VideoToolbox decoding yet, so the measurement chose four details.
+FFmpeg copied each decoded picture to system memory.
+The leading-picture filter was the one of the NVDEC measurement.
+The VideoToolbox encoders ran with no preset and a GOP of 144 pictures.
+The output went to files at 1080p and 5 Mbit/s.
+* Each case ran three ways: decoded on VideoToolbox, decoded on VideoToolbox behind the filter, and decoded in software.
+Every VideoToolbox run that received a packet logged that FFmpeg chose VideoToolbox's decoder.
+* Each seek attempt was compared with the attempt from zero that decoded the same way: the decoded pictures and the pictures that reached the encoder as ordered lists of time and hash, and the encoded output by its packet times and by PSNR.
+* An H.264 control ran first, on synthetic libx264 sources with open GOPs in MP4, Matroska and MPEG-TS.
+Without the filter, 28 of 75 seek cases on VideoToolbox were exact, and VideoToolbox logged 17,233 decode failures.
+On the source in which 15 of 16 keyframes had leading pictures, no picture came out in 42 of 42 seek cases.
+With the filter, VideoToolbox was exact in 75 of 75 cases, and software decoding in 75 of 75.
+* When VideoToolbox returns no picture, the pinned build drops that picture without an error, so a lost picture can leave a gap while FFmpeg exits with status 0.
+One H.264 seek in Matroska without the filter lost 96 pictures that way.
+* The HEVC sources were synthetic: FFmpeg's `testsrc2` pattern at 1080p with a frame number drawn into each picture, encoded as 8-bit and 10-bit HEVC by libx265 and by `hevc_videotoolbox`.
+Their keyframes were CRA pictures followed by 2, 3, 4 or 11 RASL pictures, IDR pictures followed by 3 RADL pictures, or IDR pictures without leading pictures.
+They were read from MP4, Matroska and MPEG-TS.
+The Dolby Vision profile 5 sources of the NVDEC measurement were read as well.
+* Without the filter, VideoToolbox was exact in 367 of 394 HEVC seek cases: 249 of 268 without Dolby Vision, and 118 of 126 with it.
+Software decoding was exact in the same cases.
+* The other 27 cases were not exact on VideoToolbox without the filter or in software.
+Most read an MPEG-TS source from a position after the keyframe's decode time, where the server sends that decode time (<<decision-seek>>), and output started at the next keyframe or not at all.
+The rest started a read-back between keyframes on the constructed source with recovery point SEIs (<<evidence-hevc-nvdec-seek>>).
+* The decoded pictures from VideoToolbox and from software decoding were identical in 394 of 394 HEVC seek cases, over 149,382 pictures.
+From the start, they differed in 0 of 36,924 HEVC pictures and 0 of 9,000 H.264 pictures.
+* In the exact cases, 115,290 pictures reached the encoder on each decoder, and none differed from the attempt from zero.
+* Every encode at the server's seek position, into `h264_videotoolbox` or `hevc_videotoolbox`, carried the packet times of the attempt from zero and all 144 pictures of its first segment.
+After VideoToolbox decoding, its pictures scored at least 39.5 dB PSNR against those of the attempt from zero, and on the 24 fps sources at most 30.3 dB when one side was shifted by one frame.
+* A smaller set of encodes into libx264 and libx265 gave equal results after VideoToolbox decoding and after software decoding.
+libx265, starting at the seek, placed its B pictures differently from the attempt from zero after either decoder.
+* Pictures kept in VideoToolbox's own memory instead of system memory gave identical hashes in 99 of 99 seek cases.
+* The filter changed the pictures that reached the encoder in 1 of 394 HEVC seek cases on VideoToolbox.
+That was the source with recovery point SEIs, where it turned 192 repeated pictures into 192 missing ones.
+Its other changes removed only decoded pictures that present before the first segment: RADL pictures that both decoders decoded correctly, and pictures before the first keyframe of that source.
+* An independent check ran 390 HEVC seek cases per decoder with its own scripts.
+It added sources at 2160p, in 4:2:2 10-bit and in 12-bit, with 4 slices per picture, and with Dolby Vision profile 8.1.
+It also added splices without Dolby Vision: at a BLA picture, at an unmarked CRA picture, and at a change from 1080p to 720p.
+It watched the system's hardware decoder sessions during each run: 438 of 456 VideoToolbox runs without the filter opened one.
+The 12-bit source opened none, because VideoToolbox decoded it with Apple's software decoder, so 12-bit HEVC on Apple's hardware decoder was not measured.
+In no case did VideoToolbox without the filter differ from its attempt from zero while software decoding did not differ the same way, except on gradual-refresh streams.
+* For HEVC, the pinned FFmpeg 8.1.3 asks VideoToolbox to enable Apple's hardware decoder, not to require it (`libavcodec/videotoolbox.c`).
+* A check on 2026-11-13 decoded 120 pictures of the independent check's 12-bit source on VideoToolbox, with the pictures kept in VideoToolbox's memory.
+FFmpeg exited with status 0, and no session opened on Apple's hardware decoder.
+Pictures in VideoToolbox's memory can therefore come from Apple's software decoder.
+* Another check on 2026-11-13 ran a seek on VideoToolbox in a sandbox that blocked FFmpeg's access to system services, so VideoToolbox could not start.
+The check's source was a synthetic 10-bit libx265 encode of FFmpeg's `testsrc2` pattern in MPEG-TS, with a CRA picture every 50 pictures, each followed by RASL pictures.
+The seek used the worker's seek options and read from the decode time of the CRA picture at 50/24 s.
+FFmpeg logged that VideoToolbox failed to start and decoded in software.
+FFmpeg then exited with status 0.
+All 150 pictures that the seek decoded equalled those of the decode from zero, which also ran in software in the sandbox.
+With `showall` in the sandbox, the decoder also output 8 pictures before the CRA picture, and all 8 differed from the decode from zero.
+With the pictures kept in VideoToolbox's memory and copied to system memory by a filter, the same seek failed in the sandbox.
+Outside the sandbox, that seek opened a session on Apple's hardware decoder, and its 150 pictures equalled those of VideoToolbox's decode from zero.
+* In the source of the pinned FFmpeg 8.1.3, FFmpeg hands VideoToolbox each HEVC picture slice by slice after the RASL skip and the refusal (`libavcodec/videotoolbox.c`).
+The slices of a picture that the HEVC decoder skips or refuses never reach VideoToolbox.
+* FFmpeg does hand VideoToolbox the parameter sets and SEI messages of such a picture, in front of the next picture that it accepts.
+The Dolby Vision sources, and a source without Dolby Vision that carries SEI messages in every picture, exercised that path, and every seek case on them that software decoding got right was exact on VideoToolbox.
+* VideoToolbox keeps its own reference pictures, while FFmpeg hands NVDEC each picture's reference list.
+After a recovery point SEI, FFmpeg decodes a picture with generated references, and VideoToolbox fails that picture.
+On the source with recovery point SEIs, VideoToolbox failed such pictures and restarted its session in 3 seeks, and its output equalled software decoding's in each.
+* On gradual-refresh MPEG-TS streams that hold one keyframe, a seek that started after that keyframe gave no picture on VideoToolbox, with or without the filter, in 11 of 11 seek cases of the independent check.
+Software decoding gave wrong pictures there.
+None of these streams was a valid gradual refresh.
+The one from libx265, whose recovery point SEIs a script inserted, never converged on the decode from zero.
+The two from `hevc_nvenc` carry a negative recovery count in their recovery point SEIs.
+Whether VideoToolbox still gives no picture where software decoding converges is inferred, not shown.
+* Every HEVC source came from libx265, `hevc_videotoolbox` or, for gradual refresh, `hevc_nvenc`.
+The measurement held no source with 4:4:4 chroma, tiles, field pictures, a second HEVC layer or Dolby Vision profile 7 with two layers.
+It ran on one Mac, one macOS version and one FFmpeg build.
+The independent check did not encode.
+Neither run covered the two FFmpeg processes of the path that moves RPUs, audio, an attempt that holds the last picture, or a variable-frame-rate source.
 
 [[evidence-svt-av1]]
 === SVT-AV1 study
@@ -2421,6 +3231,9 @@ The worker refuses the unsized `moov` and fails the attempt, and nothing is uplo
 The fixtures README states which behavior each recording verifies and explains every disagreement with the HLS muxer's cuts.
 The Node recorder that made them (`src/test/fmp4-recorder`) runs in CI without FFmpeg to re-derive every recording's expectations.
 * Worker issue https://github.com/streamarr/streamarr-transcode-worker/issues/55[streamarr/streamarr-transcode-worker#55], which decodes seek attempts on VideoToolbox and NVDEC.
+* Worker pull request https://github.com/streamarr/streamarr-transcode-worker/pull/190[streamarr/streamarr-transcode-worker#190], which decodes HEVC seek attempts on NVDEC without the leading-picture filter, for the job attempts that encode a Dolby Vision profile 5 source to PQ with `hevc_nvenc`.
+That pull request holds the worker test that the HEVC exception names (<<decision-hardware-decode>>).
+* The measurements of 2026-11-11 behind the HEVC exception were not committed, so the Evidence appendix gives their results: the one on NVDEC with its two independent checks, and the one on VideoToolbox with its independent check.
 * Issue https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502], which delivers the decode-only early-start seek and records a variable-frame-rate source whose gap between frames outlasts the period.
 * Worker issue https://github.com/streamarr/streamarr-transcode-worker/issues/56[streamarr/streamarr-transcode-worker#56], which adds the NVENC encoders after the three checks.
 * Worker issue https://github.com/streamarr/streamarr-transcode-worker/issues/57[streamarr/streamarr-transcode-worker#57], which adds the VideoToolbox encoders after the three checks, the timing check and the second Mac's parameter-set comparison.

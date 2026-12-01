@@ -8,7 +8,18 @@ This repository is the canonical home for architecture decisions and diagrams sh
 
 Architecture Decision Records live in [`adr/`](adr/). Start new decisions from [`adr/template.adoc`](adr/template.adoc) and assign the next available repository-wide number.
 
-Diagrams belong beside the decisions they explain. Commit both the editable source and a rendered image when both are available.
+Diagrams belong beside the decisions they explain. An ADR has at most two diagrams. Commit each diagram's `.excalidraw` source and its rendered `.png` in `adr/diagrams/`, under the same base name.
+
+[AGENTS.md](AGENTS.md) sets the rules for writing and changing an ADR. Agents and people follow the same rules.
+
+## Checks
+
+Install the pinned lint tools once with `npm ci`. CI runs the same checks on every pull request.
+
+- `node --test` runs the lint's tests.
+- `node scripts/lint-adrs.mjs` checks every ADR. `--help` lists the rules.
+
+An ADR has at most 1,000 words, counted as a reader sees them in the rendered ADR. [AGENTS.md](AGENTS.md) explains the skip list for ADRs not yet rewritten.
 
 ## Working Proposals
 

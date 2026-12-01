@@ -105,6 +105,8 @@ None at present.
 - [ADR 0078: Metadata edits are server-wide values layered over provider values, and no refresh discards them](adr/0078-metadata-edits-are-server-wide-values-layered-over-provider-values.adoc)
 - [ADR 0079: Watch contributions keep the item and media file they came through, and fix match copies only the corrected item's contributions](adr/0079-watch-contributions-keep-the-item-and-media-file-they-came-through.adoc)
 - [ADR 0080: A ServerAdmin Chooses Each Series' Episode Ordering, and Streamarr Only Compares Orderings](adr/0080-a-serveradmin-chooses-each-series-episode-ordering.adoc)
+- [ADR 0081: A Media File's Audio Sync Correction Is File State That a ServerAdmin Sets and a Source Change Removes](adr/0081-a-media-files-audio-sync-correction-is-file-state.adoc)
+- [ADR 0082: A Worker Refuses to Read a Source Whose Snapshot Differs from the One Its Job Attempt Carries](adr/0082-a-worker-refuses-a-source-whose-snapshot-differs.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
 - [ADR 0085: The Player Adapts Quality across the Quality Ladder, and a Connection Hint Only Advises the Server](adr/0085-the-player-adapts-quality-and-a-connection-hint-only-advises.adoc)

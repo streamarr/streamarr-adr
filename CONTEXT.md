@@ -236,7 +236,7 @@ A signed offset, from −2,000 ms to +2,000 ms in 10 ms steps, that a viewer set
 _Avoid_: audio offset, lip-sync offset, A/V sync setting, audio latency (what the chain adds, not the correction), applied audio delay (the sum that the server shifts by)
 
 **Audio sync correction**:
-A signed offset, in the audio delay's range and step, that a ServerAdmin sets for a media file whose own audio is out of sync. One value covers all the file's audio streams, and an audio stream can carry its own, which replaces the file's for that stream. The server stores it with the media file, applies it for every viewer and device, and removes it when the source snapshot changes (ADR 0055).
+A signed offset, in the audio delay's range and step, that a ServerAdmin sets for a media file whose own audio is out of sync. One value covers all the file's audio streams, and an audio stream can carry its own, which replaces the file's for that stream. The server stores it with the media file, applies it for every viewer and device, and removes it when the source snapshot changes (ADR 0081).
 _Avoid_: title offset, audio offset, audio delay (the device's value), metadata edit (a catalog entry's field, which survives a file upgrade), override (reserved for administrative overrides in ADR 0024)
 
 **Applied audio delay**:

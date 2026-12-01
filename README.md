@@ -98,6 +98,7 @@ None at present.
 - [ADR 0071: A Share Invitation Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-invitation-names-its-household-by-a-single-use-share-code.adoc)
 - [ADR 0072: A Server Shutdown Ends Within a Fixed Budget and Interrupting Durable Work Is Not a Failure](adr/0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc)
 - [ADR 0073: Native macOS Workers Run on Apple Silicon beside a Server on the Same Mac](adr/0073-native-macos-workers-run-on-apple-silicon-beside-a-server-on-the-same-mac.adoc)
+- [ADR 0074: Each Worker Grants a Separate Capacity for Each Kind of Probe Work, and Playback Probes Go First](adr/0074-workers-grant-probe-capacities-and-playback-probes-go-first.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
 - [ADR 0086: Encodes Keep the Source's HDR Range or 10 Bits With Client, Viewer and Worker Support](adr/0086-an-encode-keeps-the-sources-hdr-range-or-10-bits-when-allowed.adoc)

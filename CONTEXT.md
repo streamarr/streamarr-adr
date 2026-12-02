@@ -296,15 +296,15 @@ A connection hint is information the server holds about how much a viewer's conn
 _Avoid_: bandwidth limit, learned limit, connection speed (as a fact that the server knows), network class, playback probe (a worker's read of a media file)
 
 **Language override**:
-A Profile's choice of audio language, subtitle language or subtitle mode for one episode or movie, one season or one series. An empty choice comes from the next wider level. The choice that the client sends when it starts a stream session comes first, then the most specific override, then the Profile's preferences, then the file's own default. A switch of audio or subtitles in the player becomes the Profile's override for that episode or movie only, and never carries to the next episode; turning on a full subtitle stores its language with the mode `ALWAYS`. A change on a settings screen outside the player stores the override of that screen's episode, movie, season or series (ADR 0043).
+A Profile's choice of audio language, subtitle language or subtitle mode for one episode or movie, one season or one series. An empty choice comes from the next wider level. The choice that the client sends when it starts a stream session comes first, then the most specific override, then the Profile's preferences, then the file's own default. A switch of audio or subtitles in the player becomes the Profile's override for that episode or movie only, and never carries to the next episode; turning on a full subtitle stores its language with the mode `ALWAYS`. A change on a settings screen outside the player stores the override of that screen's episode, movie, season or series (ADR 0096).
 _Avoid_: track preference, per-title track, per-track override, default track (the file's flag)
 
 **Preferred audio languages**:
-A Profile's ordered list of at most five audio languages. A stream session plays the first language in the list that the file holds in a track that can be the default. Each language is a value of the server's language table, which the schema exposes as the `Language` enum and which maps each value to the codes that files carry (ADR 0043).
+A Profile's ordered list of at most five audio languages. A stream session plays the first language in the list that the file holds in a track that can be the default. Each language is a value of the server's language table, which the schema exposes as the `Language` enum and which maps each value to the codes that files carry (ADR 0096).
 _Avoid_: preferred language (unqualified), language code (for the enum value)
 
 **Subtitle mode**:
-A Profile's rule for when a subtitle track starts on: `OFF` starts none, not even a forced track; `FORCED`, the default, starts only a forced track in the selected audio's language; `ALWAYS` starts the track in the Profile's default subtitle language (ADR 0043).
+A Profile's rule for when a subtitle track starts on: `OFF` starts none, not even a forced track; `FORCED`, the default, starts only a forced track in the selected audio's language; `ALWAYS` starts the track in the Profile's default subtitle language (ADR 0096).
 _Avoid_: subtitle preference, subtitles on or off (for the stored setting), auto subtitles, foreign audio (no such mode)
 
 **Audio step**:
@@ -363,7 +363,7 @@ An alternate HLS track, such as one audio language or one text subtitle track. T
 _Avoid_: variant, audio variant, alternate stream, track (unqualified)
 
 **Subtitle layer**:
-A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. A client without one gets WebVTT renditions and burned-in image subtitles (ADR 0043).
+A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. A client without one gets WebVTT renditions and burned-in image subtitles (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
 
 **Audio frame grid**:

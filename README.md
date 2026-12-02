@@ -47,7 +47,7 @@ None at present.
 - [ADR 0016: Sessions Use Rotating Refresh Tokens and Short-Lived Signed Access Tokens](adr/0016-authentication-mechanisms-and-session-security.adoc)
 - [ADR 0017: Persisted Playback-Enforcement Lifecycle](adr/0017-playback-enforcement-lifecycle.adoc) — superseded by ADR 0018
 - [ADR 0018: Playback Authority Is Checked Live on Every Playback Request, and Stream Sessions Live Only in the Server's Memory](adr/0018-live-playback-authority-and-outbound-workers.adoc)
-- [ADR 0019: Recoverable Just-In-Time HLS Segment Delivery](adr/0019-recoverable-jit-hls-segment-delivery.adoc)
+- [ADR 0019: An Advertised HLS Segment Is a Delivery Obligation That Request-Driven Recovery Meets](adr/0019-recoverable-jit-hls-segment-delivery.adoc)
 - [ADR 0020: TMDB Reachability Does Not Gate Aggregate Health](adr/0020-tmdb-reachability-does-not-gate-aggregate-health.adoc)
 - [ADR 0021: Device Pairing Follows RFC 8628 Semantics over Streamarr Transport](adr/0021-device-pairing-over-streamarr-transport.adoc)
 - [ADR 0022: Accounts Have One Home Household and Profiles Are Portable](adr/0022-single-home-accounts-and-portable-profile-sharing.adoc) — superseded by ADR 0024
@@ -101,6 +101,8 @@ None at present.
 - [ADR 0086: Encodes Keep the Source's HDR Range or 10 Bits With Client, Viewer and Worker Support](adr/0086-an-encode-keeps-the-sources-hdr-range-or-10-bits-when-allowed.adoc)
 - [ADR 0087: A Source That Names No Matrix Is Read as BT.709 or BT.601 by Its Picture Size, and an H.264 Copy Names That Matrix](adr/0087-a-source-that-names-no-matrix-is-read-by-its-picture-size.adoc)
 - [ADR 0088: Each Playback Session Keeps Typed Decision Reasons That Viewers and ServerAdmins See, and a Viewer Can Share a Playback Report](adr/0088-playback-sessions-keep-typed-decision-reasons-and-viewers-share-playback-reports.adoc)
+- [ADR 0089: Variants Start on Demand, and the Variant a Player Leaves Runs Until the Switch Delivers](adr/0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc)
+- [ADR 0090: An Idle Stream Session Keeps Its Segments for a ServerAdmin-Set Retention, and a Short Segment Disk Ends the Longest-Idle Stream Sessions First](adr/0090-an-idle-stream-session-keeps-its-segments-for-a-set-retention-and-a-short-disk-ends-the-longest-idle-first.adoc)
 
 ## Domain language
 

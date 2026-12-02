@@ -1,0 +1,97 @@
+= ADR 0089: Variants Start on Demand, and the Variant a Player Leaves Runs Until the Switch Delivers
+
+== Status
+
+Accepted
+
+== Context
+
+Starting every variant together made each variant about 3× slower, below the speed floor of link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044].
+Low latency is a product priority.
+This ADR replaces the eager start of every variant in https://github.com/streamarr/streamarr-server/issues/399[streamarr/streamarr-server#399].
+A player that switches to a slow or failed variant falls back to the variant it left.
+A worker refuses a job attempt that its memory budget cannot hold (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+The server cannot see that budget and learns of a full budget only from this memory refusal.
+
+== Decision
+
+[[decision-requested-variant]]
+=== Terms
+
+The requested variant is the variant whose media segment the player has just requested.
+The first-listed variant is the variant that the multivariant playlist lists first (link:0008-server-generated-hls-playlists.adoc[ADR 0008]).
+The current segment is the media segment that the player needs next.
+The current segment is the segment of the newest media-segment request until the server stores that segment, and then the next segment.
+The played variant is the variant of the last media segment that the player received while the player was requesting that variant.
+The left variant is the played variant while the player requests another variant's media segments.
+An extra variant is a running variant that the player has not requested.
+
+=== Variants start on demand
+
+Creating a stream session starts the first-listed variant.
+When the upload budget leaves the first-listed variant out, the server starts the top variant that stays instead (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050]).
+A request for the initialization segment of a variant with no producer starts that variant at the current segment.
+A request for a media segment of a variant with no producer starts that variant at the requested segment.
+An initialization request stops no producer, except after a memory refusal.
+No other variant starts before the player requests one of its segments, unless the headroom model of ADR 0044 allows an early start.
+Until the headroom model is validated, the model allows no early start.
+The headroom model never starts a lower variant early beside a copy in Auto (ADR 0050).
+No transcode limit and no worker job slot keep a variant from starting.
+A shortfall of encoder headroom never keeps a requested variant from starting.
+A relocation restarts only the requested variant.
+
+=== The left variant runs until the switch delivers
+
+A request for a media segment of one video variant stops the stream session's other video variants, except the left variant.
+The left variant keeps running until the player receives a media segment of the newly requested variant.
+The left variant also stops when a request lies before its job attempt's first segment or past its relocation gap.
+A stream session keeps at most one left variant.
+A failed or replaced job attempt of the requested variant does not stop the left variant.
+Once the headroom model is validated, a variant that it started early and the left variant keep running while encoder headroom allows.
+
+=== A memory refusal means the worker is full
+
+The worker contract has one memory refusal for an encode and one for a copy, and both mean that the shared memory budget is full.
+The server treats a memory refusal as a full worker, not as a failed job attempt.
+A memory refusal uses none of the variant's recovery and does not mark the worker as tried.
+The server stops the extra variants on the refusing worker, in every stream session, and tries every other worker that can run the job.
+The server waits at most the stall threshold plus one target segment duration, counted from the first memory refusal of the start.
+When no worker starts the job attempt in that time, the server answers `503 Service Unavailable` with no body and no `Retry-After`.
+
+When the refusing worker runs this stream session's left variant, the server stops the left variant and tries the start once more on that worker.
+A start that fails for any other reason leaves the left variant running and goes to ordinary recovery.
+A left variant never keeps another stream session from playing.
+The server also stops another stream session's left variant on the refusing worker, while that stream session's requested variant runs, and tries once more.
+A new viewer's first request may stop such a left variant, even when that request is an initialization request.
+The server never stops another stream session's requested or played variant to make room.
+When no left variant frees what the start needs, the new viewer gets the capacity error.
+A capacity shortage uses no format attempt.
+
+The long-term goal is a rule based on capacity, under which every variant may start at once with enough encoder headroom.
+
+Explicitly deferred:
+
+* Extra variants that start before the player requests them, until the headroom model of ADR 0044 is validated.
+
+== Consequences
+
+* A player that switches to a variant that is not running waits for that variant's first segment.
+* WebKit's native player starts and seeks more slowly when only the requested variant runs, so the web player keeps hls.js in Safari (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
+* https://github.com/streamarr/streamarr-apple/issues/78[streamarr/streamarr-apple#78] measures AVPlayer's start and first seek under these rules before it merges.
+* The switched variant shares the encoder with the left variant, so its first segment takes longer.
+* A new viewer can get the capacity error even when stopping another viewer's stream would make room.
+* Until the headroom model is validated, a player that alternates between two variants starts a job attempt at each switch.
+
+== Rejected Alternatives
+
+* Starting every variant together: players switched down while every variant ran slower.
+* Starting the requested variant's neighbors in the ladder: the neighbors took CPU from the requested variant.
+* Keeping other variants within the relocation gap: Apple players failed to switch up after the link recovered.
+* Stopping the left variant at the first request for another variant: a failed switch fell back to a variant that started from nothing.
+* Stopping another viewer's requested or played variant: the stop interrupts a stream in progress.
+
+== References
+
+* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]
+* https://github.com/streamarr/streamarr-server/issues/399[streamarr/streamarr-server#399]
+* https://github.com/streamarr/streamarr-apple/issues/78[streamarr/streamarr-apple#78]

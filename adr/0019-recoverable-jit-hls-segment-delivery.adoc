@@ -1,853 +1,119 @@
-= ADR 0019: Recoverable Just-In-Time HLS Segment Delivery
+= ADR 0019: An Advertised HLS Segment Is a Delivery Obligation That Request-Driven Recovery Meets
 
 == Status
 
 Accepted
 
-This ADR narrows the "RFC 8216 compliance" consequence of link:0008-server-generated-hls-playlists.adoc[ADR 0008] and refines link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] by un-deferring its request-driven recovery slice while leaving 0018's multi-control-plane failover and durable job recovery deferred.
-
-The playback capabilities epic, https://github.com/streamarr/streamarr-server/issues/399[streamarr/streamarr-server#399], describes starting every variant eagerly.
-This ADR replaces that eager start.
-For now, variants start on demand.
-<<decision-requested-variant>> gives the rules for when each variant starts and stops.
-The headroom model of link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] decides when extra variants may start early.
-Extra variants are variants that the player has not requested.
-An amendment retires the transcode limit and the worker job slots (link:0044-encoder-headroom-and-the-preset-scale.adoc#decision-headroom-decides-encodes[ADR 0044]).
-The same amendment lets the server try other workers for a bounded time after a worker refuses a job attempt for lack of memory, without using the variant's recovery (<<decision-requested-variant>>).
-An amendment stops replacement attempts after a failure that would repeat (<<decision-repeating-failures>>).
-An amendment lets only the newest request that positioned a variant relocate or resume that variant (<<decision-newest-request>>).
-An amendment makes the current segment the media segment that the player needs next (<<decision-requested-variant>>).
-The same amendment gives a job attempt time to encode its preroll before the attempt counts as stalled.
-An amendment keeps the variant that the player leaves running until the switched variant delivers a media segment (<<decision-requested-variant>>).
-An amendment restarts a producer's stall clock whenever the worker reports that the job attempt's output advanced, so a long merged segment needs no wall-clock allowance.
-An amendment also restarts a producer's stall clock whenever the worker reports that the FFmpeg process that writes the job attempt's output has read more bytes (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-waits[ADR 0037]).
-This ADR sets the relocation gap to two media segments.
-The relocation gap is how far a requested media segment may lie ahead of a running job attempt's output before the server starts a new job attempt at the requested segment.
-The two-segment relocation gap depends on the decode-only early-start seek that link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037] specifies.
-With the decode-only early-start seek, a job attempt reads from the source keyframe that the server sends.
-The job attempt then decodes the media before its first segment but does not encode that media.
-An amendment keeps an idle stream session's segments for one hour by default, as a ServerAdmin setting, and ends the longest-idle stream sessions first when the segment disk runs short of space (<<decision-idle-retention>>).
-The same amendment has a left variant that copies the video give up its place under a worker's copy cap when the worker refuses a copy because that cap is full (<<decision-requested-variant>>).
-An amendment lets a new viewer's first request stop another stream session's left variant that copies the video on a full worker, and gives the new viewer the capacity error when no such left variant is left to stop (<<decision-requested-variant>>).
-An amendment of link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc#decision-upload-budget[ADR 0050] starts the top variant that stays in the playlist when the upload budget leaves the first-listed variant out (<<decision-requested-variant>>).
-An amendment for https://github.com/streamarr/streamarr-server/pull/929[streamarr/streamarr-server#929] answers every held segment request with `503 Service Unavailable` when the server shuts down (<<decision-held-at-shutdown>>).
-
-=== Implementation status
-
-Partly implemented.
-The recovery rules are implemented.
-The server does not yet follow the rules that later amendments to this ADR added.
-`SegmentDeliveryCoordinator` owns the liveness-and-progress-bounded wait and the bounded replacement budget; `ProducerLifecycleService` owns every producer mutation under the per-session mutex, with the attempt fence at the replacement write (https://github.com/streamarr/streamarr-server/issues/252[issue #252]).
-Worker-side upload back-pressure retry and the worker's stall-bounded segment wait are tracked in https://github.com/streamarr/streamarr-transcode-worker/issues/1[worker issue #1, transferred from streamarr-server issue #253].
-The server does not yet use the two-segment relocation gap (https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502]).
-The server still relocates forward when the segment 24 s before the requested segment has not been produced.
-https://github.com/streamarr/streamarr-server/issues/550[streamarr/streamarr-server#550] implements <<decision-newest-request>>.
-https://github.com/streamarr/streamarr-server/pull/676[streamarr/streamarr-server#676] implements the current segment as the media segment that the player needs next, and the preroll in the startup budget.
-https://github.com/streamarr/streamarr-server/pull/677[streamarr/streamarr-server#677] keeps the variant that the player leaves running until the switched variant delivers a media segment.
-https://github.com/streamarr/streamarr-server/pull/744[streamarr/streamarr-server#744] takes copies out of the transcode limit and the worker job slots, stops a left variant that copies the video when a worker refuses a copy with `JOB_ATTEMPT_FAILURE_COPY_CAP_REACHED` (https://github.com/streamarr/streamarr-server/pull/769[streamarr/streamarr-server#769]), and lets a new viewer's first request make room for its copy.
-https://github.com/streamarr/streamarr-server/pull/747[streamarr/streamarr-server#747] implements <<decision-idle-retention>>.
-The server restarts a producer's stall clock on every progress report, so a report of the bytes that FFmpeg has read restarts the stall clock too (https://github.com/streamarr/streamarr-server/pull/924[streamarr/streamarr-server#924]).
-The server does not yet publish the preparing-or-ready state (https://github.com/streamarr/streamarr-server/issues/507[streamarr/streamarr-server#507]).
-The worker does not yet pad an encoded variant past a source that ends early (https://github.com/streamarr/streamarr-server/issues/511[streamarr/streamarr-server#511]).
-The server does not yet start extra variants from encoder headroom (https://github.com/streamarr/streamarr-server/issues/499[streamarr/streamarr-server#499]).
-The server keeps the transcode limit and the worker job slots until https://github.com/streamarr/streamarr-server/issues/499[streamarr/streamarr-server#499] retires them.
-
 == Context
 
-Streamarr transcodes on-demand library files and serves them as HLS, generating the media playlist from the source's probed duration rather than from produced output.
-The playlist advertises every segment up front and closes with `EXT-X-ENDLIST`, while FFmpeg produces those segments lazily behind it.
-A request for an advertised-but-unproduced segment currently waits on a fixed wall-clock budget and then returns `404`, and a failed transcode is not recovered: the outbound-worker path abandons the variant with no re-dispatch, and the player cannot distinguish a permanently dead segment from one that is merely slow.
-
-RFC 8216 §6.2.1 requires that any segment listed in a playlist be immediately downloadable, and forbids removing or altering a segment once it has been advertised.
-Advertising the whole timeline up front is the price of instant start and arbitrary seek; it is an intentional deviation from §6.2.1's immediate-availability requirement, and it converts every advertised segment into a standing obligation to attempt recovery and deliver.
-A listed segment cannot later be withdrawn, gapped, or substituted; exhausting a finite recovery budget is a failure to fulfill the obligation, not another valid representation of it.
-Robust playback under that obligation is therefore not optional polish; having promised every segment, the server must be able to produce any of them.
+The server generates each media playlist from the source's probed duration (link:0008-server-generated-hls-playlists.adoc[ADR 0008]).
+Advertising every segment up front lets a player start at once and seek anywhere.
+RFC 8216 §6.2.1 requires that a listed segment be downloadable at once and never removed or changed.
+Before this decision, a request for an unproduced segment got `404` after a fixed wait, and nothing recovered a failed transcode.
 
 == Decision
 
 === The advertised playlist is a delivery obligation
 
-On-demand media playlists continue to advertise every segment of the stream session's segment list and close with `EXT-X-ENDLIST`.
-link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037] defines the segment list.
-Each segment URI names the segment's index.
-The server can start a job attempt at any listed segment, so the server can produce any segment again on its own.
-A listed segment is an obligation, not a hint: the server never un-advertises, gaps, or substitutes an advertised segment and normally fulfills the obligation by recovering a producer and delivering the segment bytes.
-When every eligible execution target has been attempted once in the current recovery cycle and none can produce the segment, the controller returns `503 Service Unavailable`.
-That terminal response reports failure to fulfill the advertised representation and gives the player a clear boundary at which to switch variants or stop; it is not treated as successful HLS delivery.
-The advertise-ahead deviation from §6.2.1 is intentional and is recorded here rather than hidden.
+On-demand media playlists advertise every segment of the stream session's segment list and close with `EXT-X-ENDLIST` (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+This is an intentional deviation from RFC 8216 §6.2.1, and it narrows ADR 0008's compliance consequence.
+Every advertised segment is a delivery obligation.
+The server never withdraws, gaps or substitutes an advertised segment.
+The bytes of a stored segment never change.
 
-[[decision-early-end]]
-=== An encoded variant is padded past a source that ends early
+image::diagrams/0019-held-segment-request.png["A held segment request. The static playlist advertises every segment. The server holds the request and publishes preparing. Producer progress restarts the stall clock. A dead or stalled producer gets a replacement on the next untried worker. A stored segment answers 200 and publishes ready. Exhausted recovery, a superseded request or a shutdown answers 503."]
 
-A source can end before the media segments that the playlist advertises.
-For example, a file can be shorter than its probe says.
-The worker then pads an encoded variant's segments past the real end with the last frame and silence.
-The server serves every advertised segment.
-The player ends at the advertised end.
-For an encoded variant, the worker's "source ended early" message is a typed report, not a failure.
-The report names the last segment that holds source frames.
-The server never starts a job attempt past that segment.
-The server answers a request past the real end with a padded segment.
-When no padded segment is stored yet, the server starts a job attempt at the last segment that holds source frames.
-That job attempt pads the segments up to the advertised end.
-A source that ends early adds no exception to the rule that a listed segment is an obligation.
-`503 Service Unavailable` stays the only way that the server refuses an advertised segment.
-The server answers `503 Service Unavailable` after exhausted recovery, when no worker starts a variant's job attempt within the wait for worker memory (<<decision-requested-variant>>), and when the server shuts down (<<decision-held-at-shutdown>>).
-A copied variant cannot be padded.
-link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037] makes a copied variant that runs short a format error when some source stream still has media after the copy's last segment and before the advertised end.
-When the whole source has ended, link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052] ends playback normally at the real end, and the client stops the player there.
-The server then holds a segment request past the real end, without a producer, until the client ends playback, the stream session ends or the server shuts down.
-Only the server's shutdown answers such a request with `503 Service Unavailable`.
+The server refuses an advertised segment only with `503 Service Unavailable`, with no body and no `Retry-After`.
+The server answers `503` after exhausted recovery, for a superseded request that needs a relocation or a resume, after the wait that follows a memory refusal (link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]), and at shutdown.
 
-=== Segment waits are bounded by producer liveness, not a wall clock
+When a source ends early, the worker pads an encoded variant to the advertised end with the last frame and silence.
+The worker reports the early end as a typed report, not a failure.
+The server never starts a job attempt past the last segment that holds source frames.
+A copied variant cannot be padded, and link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052] decides that case.
 
-A request for an advertised-but-unproduced segment waits while a producer for that segment is alive and making progress; a producer that makes no progress within the configured stall threshold is classified stalled and replaced.
-A producer makes progress when it publishes a segment, when the server receives a chunk of a media segment upload from the job attempt, and when the worker reports that the job attempt's output reached a later media time than in its previous report, or that an encode's search for the keyframe that it reads from read more of the source (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-segment-list[ADR 0037]).
-A producer also makes progress when the worker reports that the FFmpeg process that writes the job attempt's output has read more bytes than in the worker's previous report.
-The worker reports the bytes that this FFmpeg process has read only when the FFmpeg process reads an audio track from an input other than the video's input (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-waits[ADR 0037]).
-Such an FFmpeg process can read for a long time while it writes no output, for example while the audio's input reads on past the audio's end.
-Nothing limits yet how long such a producer may write no output while its FFmpeg process keeps reading (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#explicitly-deferred[ADR 0037]).
-Before a job attempt stores its first media segment, uploads a chunk of one or reports progress, the job attempt receives the configured stall threshold plus one target segment duration for each segment that it encodes first.
-A job attempt encodes its first segment.
-An encoded job attempt that starts after the first segment also encodes one preroll segment before its first segment, because the one-period-early seek starts encoding one segment duration early.
-Such a job attempt therefore receives the stall threshold plus two target segment durations.
-A copy, or an encode that starts at the first segment, receives the stall threshold plus one target segment duration.
-After the first publication, media segment upload chunk or progress report, the steady-state stall threshold applies by itself, and each of them restarts it.
-A long merged segment (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-segment-list[ADR 0037]) therefore needs no allowance of its own.
-Its producer reports progress while it encodes the segment, however far below real time it runs.
-A producer that makes no progress within the stall threshold is replaced, whatever the segment's length.
-The local store writes every segment completely to a temporary file in the segment folder before moving it into its final name. A segment is stored once: the first publication under a name moves the file into place atomically, and a later publication of that name leaves the stored file untouched. The segment folder must be one filesystem that renames a file atomically; on a filesystem that does not, a publication fails and stores nothing. A later publication of a media segment still succeeds, so a job attempt that reproduces stored media continues and is credited for it. The bytes under a final name therefore never change. On a connection that the web server can send a file on, the server hands a stored segment's file to the web server, which opens the file by its name after the request has ended; because the bytes never change, the file that it opens holds the bytes whose length the response headers announced. Unchanging bytes do not keep the file. When the stream session ends between the request and the moment the web server opens the file, the response carries its headers and no body, and the connection closes. That player's stream session has ended, so the player starts again at the viewer's position (<<decision-idle-retention>>). Under the segment-store contract, only the final name is observable as ready; supported deployments must therefore provide rename visibility consistent with that contract. No successor-segment inference is needed or permitted.
-The wait ends when the segment is ready, when no producer can be made to produce it, on request cancellation, or when the server shuts down — never on a fixed wall-clock timeout.
-A slow or resource-starved transcode must not surface to the client as a missing segment.
+=== A held segment request lasts while its producer makes progress
 
-A held segment request is a request for an advertised media segment that the server holds open while a producer prepares that segment.
-The server answers a held segment request as soon as the request's segment is stored.
-When the request's producer dies, the server handles the request at once.
-The server then either starts a replacement attempt under this ADR's recovery rules or answers `503 Service Unavailable` when recovery is exhausted.
-The server never waits for a poll to notice that a segment is stored or that a producer died.
+A held segment request is a request for an advertised media segment that the server holds open while a producer prepares the segment.
+The server holds the request while the producer lives and makes progress, never for a fixed time.
+A stored segment, an upload chunk and a worker's progress report each restart the stall clock (ADR 0037).
+A long merged segment therefore needs no allowance of its own.
+A new job attempt gets a startup budget that covers its preroll.
+The server replaces a producer that makes no progress within the stall threshold.
 
-A held segment request sends no response headers until its segment is ready.
-A player that receives the headers early starts timing the transfer at the headers.
-That player then counts the time that the server held the request as transfer time.
-The player therefore underestimates the connection's bandwidth.
-In a browser simulation, hls.js with a fetch-based loader in Chromium received early headers and counted the held time as transfer time.
-A reading of the Media3 1.11.1 source shows that Media3's bandwidth meter also starts timing at the response headers.
-Because the server sends no early headers, no tested player counts the held time as transfer time.
+The server answers a held segment request as soon as its segment is stored.
+When the producer dies, the server at once starts a replacement attempt or answers `503`.
+The server never polls.
+The server sends no response headers before the segment is ready.
+
+The server publishes a preparing-or-ready state for each held segment request over the GraphQL subscriptions of link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042].
+Every client shows its waiting states from this state.
+Only the web player also uses the state to choose quality.
 
 [[decision-held-at-shutdown]]
-=== A server shutdown answers every held segment request at once
+=== A shutdown answers held segment requests at once
 
-When the server shuts down, the server answers every held segment request with `503 Service Unavailable` at once.
-The server answers those requests before the web server waits for its open requests.
-After the shutdown begins, a segment request that would wait for its segment also gets `503 Service Unavailable` at once.
-link:0027-library-operations-are-durable-jobs.adoc#server-shutdown[ADR 0027] decides the rest of the server's shutdown and its budget of about 10 s.
+When the server shuts down, the server answers every held segment request with `503` at once.
+The server does so before the web server waits for its open requests.
+link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] decides the rest of the shutdown.
 
-*Why:* A held segment request waits for a producer, and nothing else ends that wait when the worker stops answering.
-Before this rule, such a request held the web server's graceful shutdown for 30 s, and the web server then dropped the connection.
-A reading of the web player's source shows that the web player asks the server for the playback status after a `503 Service Unavailable`.
-A dropped connection is a network error that ends the web player's playback.
-In the measurements of https://github.com/streamarr/streamarr-server/pull/929[streamarr/streamarr-server#929], a server whose held segment request waited on a worker that stopped answering exited 30.5 s after SIGTERM before this rule.
-With this rule, the same server exited 0.4 to 0.5 s after SIGTERM.
+=== Recovery is pulled by the request
 
-[[decision-segment-state]]
-=== The server publishes whether a held segment request is preparing or ready
+When a player requests a segment that no live producer covers, the server starts a new producer at that segment.
+The new producer emits a contiguous run of segments on the stream session's media timeline.
+Recovery is bounded by attempts.
+Within one recovery window, the server tries each live worker for the source namespace at most once.
+The server reads the live workers at each dispatch.
+When every live worker has failed, the server keeps answering `503` until an untried worker appears or the player seeks.
+A worker retries a segment upload after transient back-pressure instead of failing the job attempt.
 
-The server publishes a preparing-or-ready state for each held segment request.
-The state is preparing while the server holds the request.
-The state is ready when the server answers the request with the request's segment.
-The server publishes the state over the GraphQL subscriptions of link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042].
-Every client shows its waiting states from the preparing-or-ready state.
-A waiting state tells the viewer whether the server is still preparing the segment or the connection is slow.
-The web player also passes the preparing-or-ready state to its quality selection.
-Every other client uses the preparing-or-ready state for quality selection only where a device test shows a need.
-A held segment request sends no response headers until its segment is ready, so the preparing-or-ready state is the only early signal that the server holds a request.
-
-=== Producers are recovered on demand, driven by the request
-
-When an advertised segment is requested and no live producer covers it, the server starts a fresh producer seeking to that segment; recovery is pull-based, triggered by the segment request, not a supervised push loop.
-A recovered producer emits a contiguous run of segments from the requested index and never a single isolated segment, so audio and video boundaries stay continuous.
-Presentation timestamps continue across a replacement producer.
-Every job attempt of a stream session shares one zero-based media timeline, as link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037] decides.
-When a player seeks, the server uses the same request-driven mechanism.
-A relocation is a planned restart of the requested variant's job at the requested media segment.
-A relocation starts a new job attempt at the requested segment's offset.
-Each segment's number derives from that segment's offset, so the playlist never changes.
-A relocation is a planned restart, not recovery.
-A relocation revives even a variant whose recovery has been exhausted.
-<<decision-relocation-gap>> defines when the server relocates.
-
-[[decision-requested-variant]]
-=== Variants start and stop on demand
-
-A variant is one quality level that the stream session offers.
-A variant is what RFC 8216 calls a Variant Stream, as ADR 0018 records.
-The ladder is the stream session's set of variants.
-The requested variant is the variant whose media segment the player has just requested.
-The first-listed variant is the variant that the multivariant playlist lists first.
-link:0008-server-generated-hls-playlists.adoc[ADR 0008] lists first the variant whose average bitrate is nearest 2000 kb/s.
-On the default ladder of 1080p, 720p, 480p and 360p, the first-listed variant is therefore 480p.
-The current segment is the media segment that the player needs next.
-The newest media-segment request is the stream session's latest request for a media segment of any variant.
-The played variant is the variant of the last media segment that the player received while that variant was the variant of the newest media-segment request.
-The left variant is the played variant while the player requests another variant's media segments.
-While the newest media-segment request's segment is not stored, the current segment is that segment.
-Once that segment is stored, the current segment is the segment after it.
-The current segment never lies past the last advertised segment.
-Before the player requests any media segment, the current segment is the media segment at which the stream session starts.
-
-The server starts, restarts and stops variants by these rules:
-
-* Creating a stream session starts the first-listed variant.
-When the upload budget leaves the first-listed variant out of the playlist, creating the stream session starts the top variant that stays instead.
-Each time the server serves a playlist that leaves out the first-listed variant, it starts the top variant that stays unless the job attempt of a variant that stays runs (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc#decision-upload-budget[ADR 0050]).
-Until the player requests a media segment of a variant other than the one it plays, a request of another variant, an initialization request included, may stop that started variant to make room for its start or its replacement.
-* A request for the initialization segment of a variant that has no producer starts that variant at the current segment.
-* A request for an initialization segment stops no producer.
-* A request for a media segment of a variant that has no producer starts that variant at the requested segment.
-* A request for a media segment of one video variant stops the producers of the stream session's other video variants, except the left variant.
-A request for the variant that the player plays also keeps the variant that a playlist started under the upload budget, and so does the delivery of a media segment that completes a switch (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc#decision-upload-budget[ADR 0050]).
-* The left variant keeps running only while its job attempt runs and can produce the requested segment without a relocation.
-A request whose segment lies past the left variant's relocation gap, or before its job attempt's first segment, stops the left variant too.
-A suspended left variant has no running job attempt, so the request that resumes the stream session stops it.
-* The left variant stops when the player receives a media segment of the newest media-segment request's variant.
-That segment must answer a request that arrived no earlier than the request that made its variant the newest media-segment request's variant.
-A late segment of an earlier switch to the same variant, which a switch back abandoned, does not stop the left variant.
-An initialization segment does not stop the left variant.
-* A request for a media segment of the left variant makes that variant the requested variant again.
-Its running job attempt serves the request, and the request stops the variant that the player had switched to.
-* A stream session keeps at most one left variant.
-A request for a third variant stops the variant that the player switched to before, which has delivered no media segment, and keeps the played variant.
-* A failed or replaced job attempt of the requested variant does not stop the left variant.
-* A relocation restarts only the requested variant at the requested segment.
-* After a relocation, a variant that is not running starts when the player next requests one of that variant's segments.
-* No transcode limit and no worker job slot keep a variant from starting (link:0044-encoder-headroom-and-the-preset-scale.adoc#decision-headroom-decides-encodes[ADR 0044]).
-A shortfall of encoder headroom never keeps a requested variant from starting.
-* A memory refusal is a worker's refusal of a job attempt whose expected output the worker's memory budget cannot hold (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-memory[ADR 0037]).
-A worker refuses a job attempt that encodes video with `JOB_ATTEMPT_FAILURE_WORKER_MEMORY_FULL`.
-A worker refuses a job attempt that copies the video with `JOB_ATTEMPT_FAILURE_COPY_CAP_REACHED` (https://github.com/streamarr/streamarr-server/pull/769[streamarr/streamarr-server#769]).
-Copies and encodes share the worker's memory budget, so either value says that the budget is full.
-The server treats a memory refusal as a full worker, not as a failed job attempt.
-A memory refusal uses none of the variant's recovery and does not mark the worker as tried.
-On a memory refusal, the server stops the extra variants on the refusing worker, in every stream session, and tries every other worker that can run the job.
-The server can try the refusing worker again after that worker frees memory.
-The server waits at most the stall threshold plus one target segment duration, counted from the first memory refusal of the start.
-A later memory refusal does not restart that wait.
-The extra variants that the server stops copy or encode the video alike.
-When no worker starts the job attempt within that wait, the server answers the request with `503 Service Unavailable`, with no body and no `Retry-After`.
-The server never stops another stream session's requested or played variant to make room.
-Once a producer starts, the liveness rules of this ADR apply.
-A media-segment request stops the stream session's other video variants except the left variant before the server dispatches the start.
-When a worker gives a memory refusal to a media-segment request's variant, and the stream session's left variant runs on that worker, the server stops the left variant and tries the start once more on that worker.
-That holds whether the left variant copies or encodes the video.
-Only a worker that advertises a variant's pinned encoder can run that variant's later job attempts.
-The same rule holds when a worker gives a memory refusal to a media-segment request's replacement of a dead or stalled job attempt of the requested variant.
-A start that fails for another reason, such as no worker that runs the variant's pinned encoder, leaves the left variant running.
-An initialization request never stops a variant to make room, except an extra variant after a memory refusal, except for a new viewer's first request as the rule below on other stream sessions says, and except for the variant that a playlist started under the upload budget, as the first rule says.
-* A left variant holds memory in the memory budget of the worker that runs it, whether its job attempt copies or encodes the video.
-The server stops a left variant to make room only after a memory refusal from the worker that runs it.
-A job attempt that fails to start for any other reason stops no left variant and goes to ordinary recovery.
-An initialization request never stops a left variant of its own stream session after a memory refusal.
-* A left variant never keeps another stream session from playing.
-When a worker gives a start a memory refusal and runs another stream session's left variant, the server stops that left variant and tries the start once more on that worker.
-It does so when a new stream session is refused admission, when the variant that a new stream session started for its player cannot start, when a variant cannot start on demand, and when a dead or stalled job attempt cannot be replaced.
-A start on demand here is a media-segment request's start, because an initialization request stops no other stream session's producer outside a new viewer's first request.
-The server stops another stream session's left variant only while the left variant's job attempt runs and the job attempt of that stream session's requested variant runs.
-While the requested variant has no running job attempt, the left variant is the only variant that can serve that stream session's player.
-The server stops only a left variant that runs on the refusing worker, so that the stop frees the memory, or the place under the copy cap, that the start lacks.
-* A new viewer's first request may stop another stream session's left variant on a full worker.
-The variant that a stream session started for its player is the first-listed variant, or, when the upload budget leaves the first-listed variant out, the top variant that stays, whether creation or a served playlist started it (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc#decision-upload-budget[ADR 0050]).
-Before the new stream session's player requests its first media segment, any request of the variant that the stream session started for its player, an initialization request included, may stop the other stream session's left variant when that worker gives the started variant a memory refusal.
-The server then tries the started variant once more on that worker, as for a media-segment request.
-Apart from extra variants after a memory refusal, this is the one case in which an initialization request stops another stream session's producer.
-The new viewer's first request never stops another stream session's requested or played variant, whether that variant copies or encodes the video.
-When no other stream session's left variant frees what the start lacks, the new viewer gets the capacity error instead.
-`createPlaybackSession` returns `TranscodeCapacityUnavailableError`, a held segment request ends with `503 Service Unavailable`, and the viewer reads the plain capacity message of https://github.com/streamarr/streamarr-server/issues/507[streamarr/streamarr-server#507].
-A capacity shortage uses no format attempt.
-* Apart from the first-listed variant, and the top variant that stays when the upload budget leaves the first-listed variant out, no variant starts before the player requests one of that variant's segments, unless the headroom model of link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] allows that variant to start early.
-* Until the headroom model is validated, the headroom model allows no variant to start early.
-* The headroom model never starts a lower variant beside a copy in Auto early, and never keeps one running as an extra variant (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc#decision-lower-variants[ADR 0050]).
-When the player switches back to the copy, the lower variant that the player leaves stops once the copy delivers a media segment, as a left variant does without the headroom model.
-* Once the headroom model is validated, a variant that the headroom model started early is exempt from the rule that a media-segment request stops the other video variants.
-A variant that the headroom model started early runs while encoder headroom allows.
-That variant stops when encoder headroom runs out.
-* Once the headroom model is validated, the variant that the player leaves keeps running as an extra variant while encoder headroom allows, also after the switched variant has delivered a media segment.
-That variant stops when encoder headroom runs out.
-
-These rules hold for now.
-The long-term goal is a rule based on capacity.
-With enough encoder headroom, every variant may start eagerly.
-Enough encoder headroom leaves room for several users' encodes at once.
-Several workers or a strong hardware encoder can provide that headroom.
-ADR 0044 owns the headroom model that decides when enough headroom exists.
-
-*Why the first-listed variant starts at creation:* Low latency is a product priority.
-Viewers want to see video fast.
-A variant that starts at creation begins encoding before the player has fetched the playlists.
-
-*Why an initialization request starts a variant:* A player requests a variant's initialization segment before any of that variant's media segments.
-Starting the variant at the initialization request saves the time until the player's first media-segment request.
-
-*Why the current segment is the media segment that the player needs next:* A player that switches variants requests the new variant's initialization segment and then the new variant's media segment.
-A player that switches after it received a segment requests the segment after it.
-A player that abandons a held segment requests the same segment from the new variant.
-A variant that starts at that segment can serve the player's next media-segment request.
-A variant that started elsewhere was relocated by that request, so the switch cost two job attempts.
-The first of those job attempts ran beside the variant that the player was leaving.
-
-*Why a job attempt's startup budget counts its preroll:* An encoded job attempt that starts after the first segment encodes two segments of media before it stores a segment.
-At 6 s segments, that is 12 s of media.
-With one target segment duration in the budget, a slow but healthy encode counted as stalled.
-Its replacement started from the same segment and encoded the same preroll.
-
-*Why a progress report restarts the stall clock:* A merged segment can last a minute or more, and a producer publishes it only when the segment closes.
-A wall-clock allowance that grows with the segment's length assumes an encoding speed.
-With a 10 s stall threshold, the rejected allowance gave a 60 s merged segment 67 s, and an encode at 0.4 times real time needs 150 s for it, although its output advances throughout.
-The worker reads each fragment of the output as FFmpeg writes it, so its report shows progress inside a segment of any length.
-
-*Why the left variant runs until the switched variant delivers:* A player that switches to a variant that is slow to start, or whose job attempt fails, falls back to the variant that it left.
-When the left variant had already stopped, the fallback started a new job attempt from nothing, and the player waited a second time.
-A left variant that still runs serves the fallback from its running output.
-The left variant runs beside the switched variant only until the switched variant delivers its first media segment.
-So the left variant takes CPU from the switched variant only while the switched variant encodes that segment.
-The gap-based stop and the idle grace period, which this ADR rejects, kept producers running beside the requested variant for much longer.
-The played variant survives a rapid climb because the player last received media from it.
-A switched variant that has delivered nothing is not a known fallback.
-The left variant must not keep the switched variant from starting, so the left variant stops when its worker refuses the switched variant for lack of memory.
-The left variant only insures one player's switch back, so the left variant also stops when its worker refuses another stream session's start for lack of memory.
-Copies and encodes share a worker's memory budget, so a left variant gives up its memory in the same cases whether it copies or encodes the video.
-The server cannot see a worker's memory budget, so the server learns that the budget is full from a memory refusal, and only a memory refusal triggers the stop.
-Another refusal says nothing about the memory budget, so stopping a left variant for it would cost a player its fallback and free nothing that the retry can use.
-Unlike a requested or played variant, stopping it stalls no viewer.
-The left variant only helps while it can serve the player's position.
-After a seek past its relocation gap, its output no longer serves the player.
-
-*Why a media-segment request stops the other video variants:* A producer that runs beside the requested variant takes CPU from the requested variant.
-One rejected alternative is a gap-based stop.
-The gap-based stop keeps the other variants' producers running while those producers lie within the relocation gap of the requested segment.
-A simulation tested the gap-based stop at 3 s segments, with 1080p listed first and a gap of 4 segments.
-In that simulation, the link dropped and then recovered.
-AVPlayer and WebKit's native player each failed every attempt to switch up after the link recovered, over 2 sessions for each player.
-Later simulations compared variant orders and segment lengths under the stop rule that this ADR adopts.
-No AVPlayer session in those later simulations timed out or failed, over 3 sessions for each tested combination.
-
-*Why a memory refusal uses no recovery and waits a bounded time:* A memory refusal shows that a worker's output budget is full, not that the job fails.
-Recovery spent on memory refusals would use up a variant's replacements while every worker is busy.
-A producer that delivers a segment frees memory, so a worker that refused can take the job soon after.
-The wait is the startup budget that a starting job attempt already has, so a memory shortage makes a player wait no longer than a slow start does.
-
-*Why a memory shortage answers 503 instead of stopping another stream session's variant:* Another stream session's running variant serves a viewer who is watching it.
-Stopping that variant would stall that viewer to start a variant for someone else.
-That viewer's player would then request its segment again, and the new request could stop a third stream session's variant.
-Stream sessions would keep stopping each other's variants.
-`503 Service Unavailable` gives the player the same clear boundary as exhausted recovery.
-The player's own retry budget and its adaptive-bitrate switch then decide what happens next.
-
-*Why a new viewer's first request may stop another stream session's left variant:* The server cannot see a worker's memory budget, so the server learns that the budget is full only when the worker refuses the variant that the new stream session started for its player.
-That variant starts when the stream session is created, or under the upload budget when the server serves the playlist, and its player then requests the initialization segment first.
-When the upload budget leaves the first-listed variant out, the top variant that stays heads the playlist, and a player such as AVPlayer starts with it as it would start with the first-listed variant.
-The exception follows the variant that the stream session started for its player, not a position in the full ladder, so the budget never takes the new viewer's way to make room away.
-If only a media-segment request could make room, the refused variant would fail on that initialization request while another player's left variant kept the memory.
-A left variant only insures one player's switch back, so the left variant gives up its memory to a new viewer.
-A requested or played variant serves a viewer who is watching it, so the new viewer gets the capacity error rather than interrupting that viewer's stream.
-
-*Why other variants wait for a request:* The measurements in this paragraph used libx264 at the `medium` preset, 6 s segments and the four-variant ladder on a 10-core host.
-Starting the four variants together made every variant about 3× slower than starting that variant alone.
-With all four variants running, the 1080p variant produced 0.94–1.08 media seconds per wall second.
-Alone, the 1080p variant produced 2.95–2.99 media seconds per wall second.
-Every running variant must keep the speed floor of link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044].
-The speed floor is the larger of 1.35× real time and the floor of the neediest Apple player.
-The 1.35× figure comes from hls.js.
-For this ladder, hls.js keeps a variant that the player waits on only when the worker produces that variant at about 1.35× real time or faster.
-The neediest Apple player is WebKit's native player, whose floor is about 2.10× real time at 3 s segments.
-The 2.10× figure is derived, not measured.
-A real server and worker on one Mac relocated a 1080p variant 20 times at 3 s segments.
-The player saw about 0.1 s on top of the worker's own production time.
-The derivation adds that 0.1 s overhead.
-Other work shared the host, so the 0.1 s overhead is an upper bound.
-AVPlayer's derived floor is lower, about 1.70×.
-The 2.10× floor therefore protects both Apple players.
-ADR 0044 owns the derivation.
-The 1.35× hls.js figure alone no longer sets the speed that a running variant must keep.
-The shared rate of 0.94–1.08 is below the speed floor.
-Below 1.35× real time, hls.js abandoned 1080p 12–16 times a session.
-hls.js showed mostly 360p on a 25 Mb/s link.
-In each measured player session, the link dropped from 25 Mb/s to 2.5 Mb/s after 100 s.
-When the server ran only the requested variant, Firefox with hls.js kept 1080p for 76–82 % of playback before the link dropped.
-WebKit's native player kept 1080p for 82–83 % of playback before the link dropped.
-AVPlayer kept 1080p for 100 % of playback before the link dropped.
-Chromium with hls.js kept 1080p for 38–82 % of playback before the link dropped.
-Evidence: <<evidence-requested-variant>>.
-
-[[decision-relocation-gap]]
-=== The relocation gap is two media segments
-
-A relocation starts a new job attempt for the requested variant at the requested media segment.
-The relocation gap is how far a request may lie ahead of a running job attempt's output before the server starts a new job attempt instead of waiting for the running one.
-The server relocates when the requested segment lies before the first segment of the running job attempt.
-The server also relocates when the segment one relocation gap before the requested segment has not been produced.
-The relocation gap is counted in media segments.
-In a stream session with merged segments, it is counted in slots of the segment length instead, so a request never waits behind an unfinished long merged segment that no player requested (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-segment-list[ADR 0037]).
-There, a segment that a held request for the same variant still waits for doesn't count toward the gap, so a request for the segment after a held long segment waits on the same producer and supersedes no request, as the rejected gap of one segment would not.
-Once the decode-only early-start seek ships, the relocation gap is 2 media segments at every segment length.
-At 6 s segments, 2 media segments are 12 s.
-At 3 s segments, 2 media segments are 6 s.
-link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037] specifies the decode-only early-start seek for an encoded job attempt that starts after the first segment.
-With that seek, the job attempt reads from the source keyframe that the server sends.
-The job attempt then decodes the media before its first segment but does not encode that media.
-The decode-only early-start seek also fixes a defect of the worker's current seek.
-The worker's current seek uses FFmpeg's accurate seek.
-FFmpeg's accurate seek drops the frame that a variable-frame-rate gap repeats.
-The decode-only early-start seek reads from a keyframe without FFmpeg's accurate seek, so the job attempt keeps that frame.
-https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502] implements the decode-only early-start seek and the two-segment relocation gap.
-Until the decode-only early-start seek ships, the relocation gap stays at 24 s.
-At 6 s segments, 24 s is 4 segments.
-The relocation gap changes from 24 s to 2 segments in one step, when the decode-only early-start seek ships.
-The 2-segment gap was measured with the restart times of the decode-only early-start seek.
-The one-period-early seek is the seek that the production worker used while these measurements ran.
-With the one-period-early seek, a job attempt starts encoding one segment duration before its first segment.
-The 2-segment gap was not measured with the restart times of the one-period-early seek.
-
-*Why:* A request can lie a few media seconds ahead of a running producer's output.
-For such a request, waiting for that producer and restarting a new one cost about the same.
-The measurements timed both seeks, with libx264 at the `medium` preset and 6 s segments.
-With the decode-only early-start seek, a fresh 1080p job attempt completed its first segment in 2.9–3.0 s.
-With the one-period-early seek, a fresh 1080p job attempt took 5.1–5.2 s.
-The time difference comes from the media that each job attempt encodes before its first segment.
-At 6 s segments, a job attempt with the decode-only early-start seek encodes about 7 s of media.
-A job attempt with the one-period-early seek encodes about 13 s.
-A running 1080p job attempt alone delivered about 3 media seconds per wall second.
-The extra wait is how much longer a viewer waits than under the faster of two choices.
-The two choices are waiting for the running producer and restarting a new producer.
-With the decode-only early-start seek, a gap of 2 segments had the smallest worst-case extra wait.
-That result held for each of the four variants, both when that variant ran alone and when all four variants ran.
-For 1080p alone, the worst-case extra wait at a gap of 2 segments was 0.9 s.
-For 1080p alone, the 24 s gap made a viewer wait 4.9–5.0 s longer than a restart would have taken.
-The worst-case extra wait at a gap of 1 segment was within 0.9 s of the worst-case extra wait at 2 segments.
-A gap of 1 segment also makes the server relocate whenever a player requests the next segment while the running job attempt is still producing the current segment.
-Evidence: <<evidence-relocation-gap>>.
-
-[[decision-newest-request]]
-=== Only the newest request that positioned a variant may move that variant
-
-Each segment request takes an arrival order when the server first applies the on-demand rules to it.
-A request positions a variant when the request starts that variant on demand, relocates it or resumes it.
-A request that relocates or resumes a variant positions the variant even when the new job attempt fails to start.
-For each variant, the server remembers the newest request that positioned the variant.
-A held request that arrived before that request is superseded.
-
-The server applies these rules:
-
-* Only a request at least as new as the newest request that positioned the variant may relocate or resume the variant.
-* A superseded request whose segment needs a relocation or a resume answers `503 Service Unavailable`, with no body and no `Retry-After`.
-* A superseded request whose segment the running job attempt can produce keeps waiting for that segment.
-* A newer request still relocates the variant in either direction, so a seek backward keeps working.
-* Any held request may replace a dead or stalled job attempt under this ADR's recovery rules, superseded or not.
-* A replacement does not position the variant.
-* A replacement starts at the requested segment until a request for a media segment positions the variant.
-* After that, a replacement never starts past the segment of the newest request that positioned the variant while that segment is not stored.
-Once that segment is stored, a replacement starts at the first segment that the replaced job attempt did not store.
-* Each request relocates a variant at most once.
-
-*Why:* Before this rule, a held request relocated its variant whenever its segment lay before the running job attempt's first segment or past the relocation gap.
-Nothing recorded which request was newer.
-A request held from before a seek moved the variant back to the old position, and the newer request moved the variant forward again.
-Each relocation stops a job attempt, and stopping a job attempt wakes every held request for that variant.
-The two requests therefore moved the variant back and forth without pause.
-
-A stall or a death is not a seek.
-The next job attempt can produce the segments that the requests held on the failed job attempt wait for.
-Refusing those requests would turn a stall into a `503 Service Unavailable` for segments that the viewer still wants.
-
-A replacement that started past the newest positioning request's segment would move the variant away from that request, and that request would relocate the variant back.
-With the cap, only a newer request can move the variant away from a request that positioned it, and that newer request supersedes the request.
-Each request therefore relocates a variant at most once.
-
-A replacement that started at a later held request's segment would skip the segments of earlier held requests.
-A superseded request cannot relocate the variant back.
-It would answer `503 Service Unavailable` for a segment that the replaced job attempt would have produced.
-A replacement therefore starts where the replaced job attempt stopped, so every request that job attempt would have served stays serviceable.
-That replacement can encode segments before the requested segment that no request waits for.
-The relocation gap bounds those segments, and the replaced job attempt would have encoded them too.
-Before a request for a media segment positions the variant, no request is superseded.
-When a replacement then starts at a later held request's segment, an earlier held request relocates the variant back once.
-
-A relocation stops the running job attempt before the relocation starts the new job attempt.
-When the new job attempt fails to start, the variant has no running job attempt, and recovery replaces the stopped job attempt.
-If the failed relocation did not position the variant, the older request would remain the newest positioning request.
-The cap would then start the replacement at the older request's segment.
-The newer request would then relocate the variant again.
-A failed resume leaves the variant without a running job attempt in the same way.
-
-=== Distributed producers are the recovery redundancy
-
-A variant whose producer fails is re-dispatched, on the next request that needs it, to another available worker for the same source namespace; the pool of workers is the recovery redundancy.
-Recovery is attempt-bounded, never wall-clock-bounded: each variant carries a replacement budget sized by the currently eligible execution targets, which are the live worker connections (each identified by its `worker_session_id`, per ADR 0018's live-connection fence).
-Every replacement consults the live target set at dispatch time; no snapshot of fleet membership is retained across the recovery window.
-Publication progress clears the attempted-target log (the frontier advancing is the one success signal). Fleet membership is re-derived on every pass; changing it does not clear an active window, but a currently eligible target not yet attempted in a failed window can revive recovery.
-Only when the budget is exhausted does the failure surface, as a terminal `503 Service Unavailable` with no body and no `Retry-After`; the client's own retry budget and its adaptive-bitrate switch to a healthy variant are the last-resort recovery.
-The terminal state is sticky for same-window retries and cleared by exactly two events: a currently eligible execution target that was never attempted in the failed window (a reconnecting worker is a new target by construction), or a genuine seek's planned restart.
-Within one recovery window, each live target is tried at most once; departed targets stop mattering and newly appearing targets can be tried without resetting the attempted-target log.
-Attempt identity is a write-point fence, not per-request state: `ProducerLifecycleService`'s mutex-guarded predicate compares the expected attempt exactly once, at the replacement write, so a late or superseded replacement can never clobber a newer producer's state.
-Worst-case pre-terminal latency is `budget × stall threshold` plus dispatch overhead; in a large worker pool that can exceed one viewer's patience, which is accepted — every attempt is a genuine recovery chance and the player's variant switch proceeds in parallel.
-Transient upload back-pressure is a self-classifying condition: the producer retries the affected segment with bounded back-off rather than failing the whole variant (worker-side retry tracked in https://github.com/streamarr/streamarr-transcode-worker/issues/1[worker issue #1, transferred from streamarr-server issue #253]; until it lands, a back-pressure failure consumes one replacement attempt).
-A refusal at the server's per-worker upload limit is not such a failure: the worker queues that segment again, and the job attempt does not fail (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-upload-queue[ADR 0037]).
-A refusal at the server's fleet-wide upload limits still fails the job attempt and consumes one replacement attempt.
-
-[[decision-idle-retention]]
-=== An idle stream session keeps its segments for one hour, and a full disk ends the longest-idle stream sessions first
-
-A stream session is idle once the server has received no request for it for the stream session timeout.
-The stream session timeout is 60 s by default, and the server already suspends an idle stream session's job attempts.
-A stream session's idle time counts from the start of its last request.
-When a stream session has been idle for the retention time, the server ends the stream session and deletes its stored segments.
-The retention time is one hour by default.
-A ServerAdmin changes the retention time in the web client's ServerAdmin settings, as for the preset setting of link:0044-encoder-headroom-and-the-preset-scale.adoc#decision-preset-setting[ADR 0044].
-The retention time is at least 5 minutes and at most 7 days.
-The server stores media segments in their own folder, which `STREAMING_SEGMENT_BASE_PATH` names.
-When the disk that holds that folder has less than 10 % free space, the server ends idle stream sessions before their retention time ends.
-The server ends the stream session that has been idle longest first, and checks the free space again after each one.
-It never ends a stream session that is not idle to free space.
-A direct-play stream session stores no segments, so the server never ends one to free space.
-A request that reaches a stream session before the server ends it keeps that stream session.
-A playback token is valid for the media's duration plus the retention time (link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016]), so a viewer's pauses total at most the retention time within one token.
-When the stream session or the playback token of a player has ended, the player starts again at the viewer's position, with a new stream session and a new playback token, and does not ask the viewer.
-The same holds after a pause, and for a player whose stream session the server ended while the player played a long merged segment from its buffer (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
-
-*Why:* The earlier retention of 24 hours kept every abandoned stream session's segments for a day.
-A 2-hour 2160p variant at 20 Mb/s leaves about 18 GB of segments for each viewer.
-One hour covers a viewer who pauses for a short break, who then resumes without new job attempts for the stored segments.
-The ServerAdmin knows the size of the segment disk, so the retention time is the ServerAdmin's setting.
-A fixed retention time cannot protect a small disk during a busy evening, so a short disk ends the stream sessions that are least likely to resume.
-The server already notes the time of each request when the request arrives, so idle time needs no record of which requests the server still holds.
-A player whose stream session ended starts again at the same position, so a stream session that the server ends too early costs a short wait, not the viewer's place.
+A relocation is a planned restart of the requested variant at the requested media segment, not recovery.
+The server relocates when the requested segment lies before the running job attempt's first segment, or more than the relocation gap ahead of its output.
+The relocation gap is two media segments once the decode-only early-start seek of ADR 0037 ships, and 24 s until then.
 
 [[decision-repeating-failures]]
-=== A failure that would repeat gets no replacement attempt
+=== No replacement attempt for a failure that would repeat
 
-A job attempt that fails with an output mismatch or an invalid specification gets no replacement attempt with the same decision, in any transcode mode.
-After a copy's output mismatch, Auto, Original and a fixed quality fall back to an encode format attempt.
-In Original, the playback choice then changes to Auto, and a fixed quality keeps its quality (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
-Every other such failure ends the playback session with a typed error and starts no other format attempt.
-The held segment request then ends as recovery exhausted (https://github.com/streamarr/streamarr-server/pull/661[streamarr/streamarr-server#661]).
-An encoded lower variant beside a copy in Auto is the exception: its failure starts a new stream session that lists the copy alone in place of the stream session, and the copy plays on there (link:0013-stream-decision-architecture.adoc#lower-variant-failure[ADR 0013]).
-When the copy does not fit the upload budget, the new stream session plays an encode that leaves the failed lower variant's encode out, as ADR 0013 decides.
-The replaced stream session ends as every replaced stream session does.
+After an output mismatch or an invalid specification, the server starts no replacement attempt, in any transcode mode.
+After a copy's output mismatch, the server falls back to an encode, as ADR 0052 decides.
+Every other such failure ends the playback session with a typed error.
+A failed encoded lower variant beside a copy in Auto follows link:0013-stream-decision-architecture.adoc[ADR 0013].
 
-*Why:* A replacement attempt keeps its variant's decision and encoder backend.
-The same decision on the same backend produces the same mismatch.
-An invalid specification is invalid for every worker.
-A replacement attempt would therefore fail the same way and only spend the replacement budget.
+[[decision-newest-request]]
+=== Only the newest positioning request moves a variant
 
-=== A playlist structure suite gates the advertised representation
+A request positions a variant when the request starts, relocates or resumes the variant.
+Only the newest positioning request, or a newer request, may relocate or resume the variant.
+The server answers `503` to an older request whose segment needs a relocation or a resume.
+Any held request may start a replacement attempt for a dead or stalled job attempt.
+That replacement attempt never starts past the newest positioning request's segment while that segment is not stored.
 
-An HLS conformance suite maintained in the streamarr-server repository runs inside the standard build and the continuous-integration gate, asserting playlist structure and the delivery obligations above against generated playlists and a controllable segment-producing fake.
-Intentional deviations from the standard — advertise-ahead first among them — are recorded in this ADR and exercised by the relevant playlist and delivery tests, so the deviation remains reviewable rather than tribal knowledge.
-A deeper platform-specific stream validator remains an optional local check outside the portable gate.
+Explicitly deferred:
 
-* Explicitly deferred:
-** cross-worker session affinity, durable job recovery, and multiple control-plane replicas — deferred by ADR 0018 and unchanged here;
-** low-latency HLS (partial segments, blocking playlist reload, preload hints, delta playlist updates, rendition reports) — it targets live-edge latency, presumes a growing playlist, and is incompatible with the on-demand static-playlist contract; it would be revisited only if true live streaming is introduced, under its own ADR;
-** a growing or event-type media playlist for on-demand content;
-** object-store delivery and any worker-to-client segment path;
-** starting extra variants before the player requests them, until ADR 0044's headroom model is validated; and
-** quality selection from the preparing-or-ready state in every client except the web player, until a device test shows a need.
+* Low-Latency HLS.
+* Growing or event-type media playlists for on-demand content.
+* Object-store delivery and any path from a worker straight to a client.
+* Multiple server replicas and durable job recovery (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
+* Quality selection from the preparing-or-ready state outside the web player, until a device test shows a need.
 
 == Consequences
 
-The static-playlist obligation makes recovery mandatory rather than optional, and the decision states that obligation as a first-class contract.
-Liveness-bounded waits remove the spurious-timeout failure mode under load and slow start.
-Pull-based recovery makes a failed producer invisible to the viewer in the common case: a brief stall while a fresh producer catches up; `503 Service Unavailable` appears only after the finite recovery cycle is exhausted.
-The active playlist structure suite converts structural protocol assumptions into always-on checks; the delivery suite landed with the recovery implementation of https://github.com/streamarr/streamarr-server/issues/252[streamarr/streamarr-server#252].
-A viewer who pauses for longer than the retention time loses the stream session, so playback after that pause starts a new stream session at the same position, with new job attempts.
-A player that plays a long merged segment from its buffer sends no request until it needs the next segment.
-When that gap exceeds the stream session timeout while the segment disk is nearly full, the server can end the stream session, and the player starts again at the same position with new job attempts.
-The server counts idle time from the start of a request, so a stream session whose last request the server holds for longer than the retention time, at least 5 minutes, ends while the request waits.
-That player also starts again at the same position.
-A playback token is valid for the media's duration plus the retention time (link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016]), so the one-hour default also limits a viewer's pauses to one hour in total within one token.
-The player then starts again at the same position without asking the viewer, so a long pause costs a short wait, not a choice.
-ADR 0008's blanket "RFC 8216 compliance" consequence is narrowed: server-generated playlists remain fully controlled, but on-demand delivery intentionally deviates from §6.2.1 immediate-availability as recorded here.
-The costs are added producer-lifecycle and liveness logic in the streaming layer, per-request liveness evaluation on the segment path, continuity validation across producer boundaries, and additional build and continuous-integration time for the protocol suites.
-When a source ends early, a viewer of an encoded variant sees the last frame with silence from the real end to the advertised end.
-
-Starting variants on demand has its own costs.
-When a player switches to a variant that is not running, the player waits for that variant's first segment.
-That wait was 0.8–3.0 s when the new variant ran alone.
-
-WebKit's native player started and sought more slowly with only the requested variant running than with every variant running.
-In the measured sessions, with 6 s segments and 1080p listed first, WebKit's native player started in 3.5 s instead of 2.0 s.
-The first seek in WebKit's native player took 10.7 s instead of 6.6 s.
-Both were slower because no lower variant was running for the player to fall back on.
-Streamarr does not accept this cost in Safari.
-The web player keeps hls.js in Safari.
-The web player uses Safari's native HLS player only where hls.js cannot run.
-ADR 0045 records the player that each client uses.
-The Apple playback change in https://github.com/streamarr/streamarr-apple/issues/78[streamarr/streamarr-apple#78] measures AVPlayer's start and first seek on the Apple TV under these rules.
-That measurement is the change's merge gate.
-Streamarr accepts a slower AVPlayer start or first seek only if no alternative is left to measure.
-
-While the left variant runs, the switched variant shares the worker's encoder with it.
-The switched variant's first media segment therefore takes longer than under the previous rule, which stopped the left variant at once.
-That cost was not measured.
-When a memory refusal stops the left variant, the player's switch back starts a new job attempt.
-That holds whether the left variant copies or encodes the video.
-A job attempt that fails to start for any other reason leaves every left variant running.
-On a full worker, a new viewer whose first request finds no left variant to stop gets the capacity error, even when stopping another viewer's running stream would have made room.
-
-The measured sessions started no variant when the stream session was created.
-Starting the first-listed variant at creation was not measured.
-Starting a variant at its initialization request was not measured either.
-On the default ladder, ADR 0008 lists 480p first.
-Creating a stream session therefore starts a 480p encode instead of the most expensive encode.
-
-Until the headroom model is validated, the variant that the player leaves stops once the switched variant delivers a media segment.
-A switch back to that variant before then is served by its running job attempt.
-A switch back after then starts a new job attempt.
-A player that alternates between two variants therefore starts a job attempt at each switch.
-In simulated 80 s sessions with two seeks and 3 s segments, hls.js in Chromium switched 33 times and started 31 job attempts with libx264 at the `medium` preset.
-With the `faster` preset, which ADR 0044 makes the default for libx264, hls.js switched 4 times and started 5 job attempts.
+* The longest wait before a final `503` grows with the number of workers.
+* The segment folder must be on one filesystem that renames a file atomically.
+* A playlist-structure suite in streamarr-server checks this deviation in continuous integration.
 
 == Rejected Alternatives
 
-* Falling back to a plain move when the segment folder's filesystem refuses an atomic one.
-A plain move that fails can leave part of a file under the final name, and the next publication of that name would keep that part as the stored segment.
-* Holding a stored segment's file until the web server has sent it, with a hard link for each request and a sweep that deletes old links.
-The web server reports no end of a file's send, so every segment request would pay two more file operations to finish a response for a stream session that has already ended.
-* Keeping an idle stream session's segments for 24 hours fills the segment disk with stream sessions that no viewer resumes.
-* Deleting a stream session's segments as soon as its player stops requesting them would make a short pause or a dropped connection start new job attempts for media that the server already stored.
-* A retention time that only an environment variable sets would make the ServerAdmin restart the server to change it.
-* Asking the viewer whether to resume after a long pause: the player already knows the position, so the question adds a step and no choice.
-* Counting idle time from the end of the last response, and never while the server holds a request for the stream session.
-The server would have to track each stream session's held requests again, which https://github.com/streamarr/streamarr-server/issues/75[streamarr/streamarr-server#75] removed.
-The rule guards only against a request that the server holds for longer than the retention time, whose minimum is 5 minutes.
-* A protection time of the stream session timeout plus twice the stream session's longest media segment, before which the server never ends a stream session, even when the segment disk is nearly full.
-It adds a rule for a player that plays a long merged segment from its buffer, a case that the player's restart at the same position already covers.
-* Growing or event-type media playlist advertising only produced segments — satisfies §6.2.1 but forfeits instant whole-timeline seek, makes segment production stateful, and complicates recovery for no viewer-visible gain.
-* Low-latency HLS blocking playlist reload as the segment-wait mechanism — presumes a growing live playlist, does not apply to a static on-demand playlist, and specifies no error path for a segment that cannot be produced.
-* A fixed wall-clock segment-wait timeout returning `404` before liveness-driven recovery — converts slow production into spurious failures and papers over the missing recovery instead of providing it.
-* Leaving held segment requests open at shutdown until the web server drops their connections — a request whose worker stops answering holds the shutdown for the web server's whole graceful wait, and a dropped connection ends the web player's playback.
-* Signaling a dead variant immediately through a distinct HTTP status or an advertised playlist gap — the standard forbids withdrawing a listed segment and the client cannot reconstruct or skip an advertised segment URL. A terminal `503 Service Unavailable` is reserved for finite recovery exhaustion; the playlist remains immutable.
-* Per-segment isolated transcoding on demand — independent single-segment encodes glitch at audio and video boundaries; a contiguous run per producer is required.
-* A per-window snapshot of eligible execution targets — the snapshot is a retained copy of live fleet state that must be defended against every concurrent mutation (supersession fences, exhausted-window retention, new-target set-difference); review found two high-severity staleness-of-the-copy defects in exactly that machinery, while live consultation admits newly eligible targets without retaining a second copy of fleet membership.
-* Producer lifetime driven by subscription-style demand handles (a producer runs only while a delivery holds a handle) — stateless HLS clients hold no standing connection to hang a handle on; last-request-time reaping is the honest demand signal for HTTP delivery.
-* Treating an output mismatch in an encode mode, or an invalid specification in any mode, as a retryable failure, as the server did before https://github.com/streamarr/streamarr-server/pull/661[streamarr/streamarr-server#661]: each replacement attempt failed the same way until the budget ran out.
-* Letting any held request relocate its variant, as the server did before https://github.com/streamarr/streamarr-server/issues/550[streamarr/streamarr-server#550].
-A request held from before a seek and the request after the seek moved the variant back and forth without pause.
-* Refusing a superseded request whenever its segment needs a replacement.
-A stall or a death then answered `503 Service Unavailable` for segments that the next job attempt would produce.
-* Starting every replacement at the first segment that the replaced job attempt did not store, also before a request for a media segment positions the variant.
-No request is superseded then, and a replacement for a request that lies ahead of that segment would encode segments that no request waits for.
-* Starting a replacement at the requested segment once the newest positioning request's segment is stored.
-A replacement for a later held request skipped the segment of an earlier superseded request.
-That request answered `503 Service Unavailable` for a segment that the replaced job attempt would have produced.
-* Tracking every held request and never starting a replacement past the earliest segment that a held request waits for.
-The replacement would skip segments that no request waits for, but every way a held request ends would have to remove it from the tracked requests.
-* Letting a request position a variant only when the request's new job attempt starts.
-A relocation that stopped the running job attempt and then failed to start a new one left the older request as the newest positioning request.
-The replacement then started at the older request's segment, and the newer request relocated the variant again.
-* Defining the current segment as the first media segment of the stream session's most recently started job attempt, as the server did before https://github.com/streamarr/streamarr-server/pull/676[streamarr/streamarr-server#676].
-After the player had played past the relocation gap, the player's next media-segment request relocated a variant that its initialization request had started.
-* Starting a variant that an initialization request starts at the first segment that the running variant has not stored.
-The running job attempt can lie far ahead of the player.
-The player's next media-segment request would then lie before the new job attempt's first segment and relocate the variant.
-* Starting a variant that an initialization request starts at the segment after the newest media-segment request, also while that request's segment is not stored.
-A player that abandons a held segment requests the same segment from the new variant, and that request would relocate the variant.
-* Giving the producer of a long merged segment the stall threshold plus the length by which the segment exceeds one slot, without a progress report.
-An encode that runs below real time outlasts that allowance while its output keeps advancing, and the server replaces it.
-* Counting progress reports but not upload chunks.
-A large segment that takes longer than the stall threshold to upload holds the producer's budget, so FFmpeg's output stops advancing while the upload's bytes still arrive.
-* Keeping one target segment duration in the startup budget of an encoded job attempt that starts after the first segment.
-A slow but healthy job attempt was replaced by another job attempt that started from the same segment.
-* Stopping the variant that the player leaves at the first media-segment request for another variant, as the server did before https://github.com/streamarr/streamarr-server/pull/677[streamarr/streamarr-server#677].
-A switch whose new variant was slow or failed fell back to a variant that had to start a new job attempt from nothing.
-* Keeping every variant that the player leaves until the switched variant delivers a media segment.
-A rapid climb from 360p to 1080p would run one encode for each step, and each encode would take CPU from the variant that the player waits for.
-* Keeping the variant that the player switched to most recently instead of the played variant.
-That variant has delivered no media segment, so it is not a known fallback.
-* Stopping the left variant when the switched variant stores its initialization segment.
-The initialization segment carries no media, so the switched variant can still fail before it delivers anything the player can play.
-* Letting the left variant keep its slot and refusing the switched variant when no other slot is free.
-The player would then stay on the left variant even though it asked for another variant.
-* Letting a left variant keep its slot while another stream session finds no free slot.
-One player's insurance for a switch back would refuse another viewer's playback or recovery.
-* Stopping the first left variant that any other stream session keeps.
-That stream session's requested variant may have failed to start, and the stop would then leave its player with no running variant.
-The stop may also free a slot on a worker that cannot run the start.
-* Letting a left variant that copies the video keep its place under a worker's copy cap would let a left variant refuse another viewer's copy.
-* Treating every refused copy as a full copy cap of the worker that refused it.
-A copy that fails to start for another reason would stop another player's left copy, and the retry would fail again.
-`JOB_ATTEMPT_FAILURE_COPY_CAP_REACHED` names the reason, so only a full copy cap stops a left copy.
-* Letting only a media-segment request stop another stream session's left copy.
-A new viewer's refused copy would fail on its initialization request while the left copy kept its place.
-* Stopping another stream session's requested or played variant for a new viewer's first request on a full worker.
-That would interrupt a viewer's stream in progress to start a stream for someone else.
-* Counting the free worker job slots of every worker that can run the stream session's decision when the variant is pinned to one encoder.
-A free slot on a worker without the pinned encoder would hide the shortage, so the start would never stop a left variant on the worker that runs the pinned encoder.
-* Stopping the stream session's own left variant on any worker when the start lacks a worker job slot.
-When the left variant runs on a worker that cannot run the start, the retry still fails and the player has no running variant.
-* Stopping the left variant before the retry whenever the switched variant's start fails.
-A failure that has nothing to do with slots, such as no worker that runs the pinned encoder, would cost the player its fallback and free a slot that the retry cannot use.
-* Starting every variant of the ladder together at session start and on every relocation, and keeping every variant running, as the server did before this amendment.
-Each variant ran about 3× slower.
-hls.js cycled between 1080p and 360p.
-AVPlayer took about 19 s to become ready to play.
-* Starting the requested variant's ladder neighbors once the requested variant's first segment exists.
-The ladder neighbors are the variants next to the requested variant in the ladder.
-The neighbors took CPU from the requested variant.
-720p fell from 5.45× to 2.04× real time.
-hls.js rarely switched up to 1080p.
-* Keeping the producers of the other variants running while those producers lie within the relocation gap of the requested segment.
-The measured sessions used this gap-based stop.
-In a simulation at 3 s segments under the gap-based stop, AVPlayer and WebKit's native player failed every attempt to switch up after the link recovered.
-* Stopping a producer only after the player has left that producer's variant for an idle grace period.
-During the grace period, the idle producer keeps taking CPU from the requested variant.
-* Letting a media-segment request also stop the variants that the headroom model started early.
-The headroom model starts a variant early so that the variant is ready when the player switches to it.
-Stopping that variant at the next media-segment request would waste the early start.
-* Staggering the starts of the variants.
-Staggered starts still end with every variant running together.
-* Decoding the source once for every variant.
-Encoding takes most of a job attempt's CPU.
-A shared decode therefore does not remove the slowdown of running every variant together.
-* Creating a stream session that starts no variant.
-The first media segment then waits for the player's first media-segment request.
-Low latency is a product priority.
-* Starting extra variants whenever a worker has a free slot.
-A free slot says nothing about how much CPU is left.
-With four software encodes on four slots, the 1080p variant ran below the speed floor.
-* Keeping the 24 s relocation gap after the decode-only early-start seek ships.
-For 1080p alone, when a request lies at the edge of the 24 s gap, a viewer waits 4.9–5.0 s longer than a restart takes.
-* Answering `404` for the advertised segments past a source's real end.
-The delivery obligation forbids withdrawing an advertised segment.
-In a test with 6 s segments, `404` answers for advertised segments that the worker never delivered stopped hls.js, AVPlayer and WebKit's native player before the advertised end.
-* Building no preparing-or-ready state.
-Without the state, no client can tell a held segment request from a slow connection.
-* Keeping the server's 100 ms poll for a stored segment.
-A 100 ms poll adds up to 100 ms to every start, seek and quality switch.
-* Accepting WebKit's slower native start and first seek as a cost of starting variants on demand.
-Low latency is a product priority.
-Safari avoids the cost by playing through hls.js.
-* Switching Safari to its native HLS player wherever the native player can play the stream.
-In a simulation on a Mac at 3 s segments with 480p listed first, hls.js in WebKit started and sought faster than Safari's native player.
-ADR 0045 records that comparison.
-* Lowering the relocation gap in two steps, to about 8 s before the decode-only early-start seek ships and to about 3 s after.
-No gap below 24 s was measured with the restart times of the worker's current seek, the one-period-early seek.
-* Computing the relocation gap from measured encoder speed.
-A gap counted in media segments already follows the segment length.
-A gap of 2 segments had the smallest worst-case extra wait for each of the four measured variants.
-* A relocation gap of 1 segment.
-A gap of 1 segment makes the server relocate whenever a player requests the next segment while the running job attempt is still producing the current segment.
-* A push-based media transport (Media over QUIC) in place of HLS — dissolves the wait-for-segment inference class entirely, but clients speak HLS; per the settled transport-experiment rule this belongs on a spike branch, revisited when WebTransport reaches consumer playback devices.
-
-== Evidence
-
-The measurements behind starting only the requested variant and behind the relocation gap ran from 2026-09-25 to 2026-09-28.
-The measurements ran FFmpeg inside the worker image that streamarr-server pinned at the time.
-The encoder was libx264 at the `medium` preset, which was the worker's default preset then.
-ADR 0044 now makes `faster` the default preset for libx264.
-The speeds in this section describe `medium`, not today's default preset.
-Segments were 6 s long.
-No other segment length was measured.
-The ladder had four variants: 1080p, 720p, 480p and 360p.
-The host had 10 cores.
-The sources were two openly licensed test films.
-
-[[evidence-requested-variant]]
-=== Starting every variant together
-
-* Four variants started together took about 3× as long to complete their first segment as each variant started alone.
-A paired ratio divides one variant's first-segment time with all four variants running by that variant's first-segment time alone.
-The paired ratios were 2.78–3.22.
-After a seek with all four variants running, 1080p completed its first segment in 8.4–9.0 s.
-After a seek with 1080p alone, 1080p completed its first segment in 2.9–3.0 s.
-An independent re-run measured paired ratios of 2.95–3.22.
-* One variant alone already used 6.9–8.7 of the 10 cores.
-Four variants together used 9.8–9.9 cores.
-* While all four variants ran, 1080p produced 0.94–1.08 media seconds per wall second.
-Alone, 1080p produced 2.95–2.99 media seconds per wall second.
-* For this ladder, hls.js 1.7.0 keeps a variant only while the worker produces that variant at about 1.33–1.37× real time or faster.
-ADR 0044 derives that range from the source of hls.js 1.7.0.
-ADR 0044's speed floor is the larger of that hls.js speed and the floor of the neediest Apple player.
-* Four players ran 180 s sessions against a simulated server that used the measured speeds.
-The players were hls.js in Chromium, hls.js in Firefox, WebKit's native player and AVPlayer on macOS.
-Each session sought twice.
-After 100 s, each session's link dropped from 25 Mb/s to 2.5 Mb/s.
-* With every variant running, hls.js made 12–16 emergency aborts a session.
-In an emergency abort, hls.js abandons a segment load that has received no byte for half a segment duration or more.
-Before the link dropped, hls.js showed 1080p for 0–13 % of playback.
-hls.js showed mostly 360p on the 25 Mb/s link.
-AVPlayer became ready to play after 18.9–19.2 s.
-* With only the requested variant running, 1080p held for this share of playback before the link dropped:
-** 38–82 % in Chromium with hls.js;
-** 76–82 % in Firefox with hls.js;
-** 82–83 % in WebKit's native player;
-** 100 % in AVPlayer.
-* With only the requested variant running, AVPlayer became ready to play after 3.4 s.
-In the independent re-run, AVPlayer became ready to play after 5.2 s.
-* In these player sessions, no variant started when the stream session was created.
-A variant started only when the player requested one of that variant's media segments.
-The simulated server served every variant's initialization segment at once.
-Starting a variant at its initialization request was therefore not measured.
-* The measured sessions used the gap-based stop, which this ADR rejects in favor of the stop rule in <<decision-requested-variant>>.
-In the measured sessions, when the server started or relocated the requested variant, the server stopped only the other variants' job attempts that lay more than the relocation gap from the requested segment.
-After a seek, the server stopped every other job attempt.
-After a switch between variants, the server stopped no job attempt.
-* With only the requested variant running, WebKit's native player started in 3.5 s.
-With every variant running, WebKit's native player started in 2.0 s.
-WebKit's native player gave up on 1080p segment 0 after about 1.3 s and requested 360p segment 0.
-With every variant running, 360p segment 0 already existed.
-With only the requested variant running, the 360p producer started only at that request.
-* With only the requested variant running, WebKit's first seek took 10.7 s.
-With every variant running, WebKit's first seek took 6.6 s.
-With every variant running, WebKit resumed on 360p segments that already existed.
-With only the requested variant running, WebKit waited for 1080p segments.
-* A switch to a variant that was not running waited 0.8–3.0 s for that variant's first segment when that variant ran alone.
-* With the neighbors of the requested variant also running, hls.js showed 1080p for 6–13 % of playback before the link dropped.
-WebKit's first seek took 14.2 s.
-When 1080p and 480p started beside 720p, 720p fell from 5.45× to 2.04× real time.
-
-[[evidence-relocation-gap]]
-=== The relocation gap
-
-* With the decode-only early-start seek, a replacement attempt completed its first 1080p segment in 2.92–2.99 s.
-With the one-period-early seek, a replacement attempt took 5.14–5.20 s.
-* With the decode-only early-start seek, the replacement attempt encoded 7.05 s of media before its first segment was complete.
-With the one-period-early seek, the replacement attempt encoded 13.01 s.
-* A running 1080p job attempt alone delivered 2.96–2.99 media seconds per wall second.
-Waiting for the running producer cost about (6.5 s + d) ÷ 3.
-Here d is how far the request lies ahead of the producer's last delivered fragment.
-* The extra wait is how much longer a viewer waits than under the faster of two choices.
-The two choices are waiting for the running producer and restarting a new producer.
-The edge of a gap is the farthest a request can lie ahead of the producer's output without a relocation.
-With the decode-only early-start seek, the measurements found the worst extra wait at the edge of gaps of 1 to 4 segments.
-The following table lists the worst extra wait for each gap.
-
-[cols="1,1,1",options="header"]
-|===
-| Gap | 1080p alone | All four variants running
-| 1 segment | 1.1–1.2 s | 3.3 s
-| 2 segments | 0.9 s | 2.4–3.1 s
-| 3 segments | 2.9–3.0 s | 8.1–9.5 s
-| 4 segments, which is 24 s | 4.9–5.0 s | 13.7–15.9 s
-|===
-
-* An independent re-analysis compared the worst extra waits for gaps of 1 and 2 segments.
-The re-analysis found that the two worst extra waits differ by at most 0.9 s, in either direction.
-With all four variants running, the re-analysis found 13–17 s for the 24 s gap.
-The re-analysis confirmed that the worst extra waits for gaps of 1 and 2 segments stay far below 13–17 s.
-* A comparable just-in-time server uses the same 24 s rule as the current Streamarr server.
-That server restarts only when a request lies more than 8 of its 3 s segments past the last segment it wrote.
+* A growing playlist of produced segments: it gives up instant seeking.
+* Low-Latency HLS blocking reload: it needs a growing playlist.
+* A fixed wait that ends in `404`: slow production becomes a false failure.
+* A distinct status or a playlist gap for a dead variant: RFC 8216 forbids withdrawing a segment.
+* Separate encodes of single segments: they glitch at segment boundaries.
+* A relocation gap of one segment: a request for the next segment would relocate the variant.
+* Media over QUIC: clients speak HLS.
 
 == References
 
-* https://www.rfc-editor.org/rfc/rfc8216[RFC 8216 — HTTP Live Streaming] (§6.2.1 immediate availability and advertised-segment immutability; §4.3.3.5 VOD playlist immutability)
-* https://datatracker.ietf.org/doc/html/draft-pantos-hls-rfc8216bis[RFC 8216bis — HTTP Live Streaming 2nd Edition]
-* link:0008-server-generated-hls-playlists.adoc[ADR 0008: Server-Generated HLS Playlists] — compliance consequence narrowed here, and the order of the variants in the multivariant playlist
-* link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers] — request-driven recovery slice un-deferred here
-* https://github.com/streamarr/streamarr-server/issues/252[Issue 252: Recover playback automatically when an on-the-fly transcode dies mid-stream] — implementation and behavioral conformance tracking
-* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037: The Worker Delivers Fragmented MP4 Segments From FFmpeg's Standard Output, and HLS Media Segments Are fMP4 Only] — the decode-only early-start seek of a replacement attempt, which the two-segment relocation gap depends on
-* link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044: Encoder Headroom, Measured in Pixel Rate, Decides When Extra Variants Start, and One Preset Scale Serves Every Software Encoder] — the headroom model that decides when extra variants may start before the player requests them
-* https://github.com/streamarr/streamarr-server/issues/399[streamarr/streamarr-server#399: Let clients declare what they decode, and make the playlist match the media] — the playback capabilities epic, whose eager start of every variant this ADR replaces
-* link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042: GraphQL Subscriptions Keep Queried Screens Current over WebSocket until Token Expiry] — the subscriptions that carry the preparing-or-ready state
-* link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045: In Original Quality, a Client Direct-Plays Each File Its Capability Declaration Covers, and Each Client Uses Its Platform's Own Player] — the player that each client uses, including hls.js in Safari
-* https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502: Start an encoded seek at the exact source keyframe, and start a replacement attempt for a forward jump beyond two segments] — the decode-only early-start seek and the two-segment relocation gap
-* https://github.com/video-dev/hls.js/tree/v1.7.0[hls.js 1.7.0] — the throughput rule behind the 1.35× part of ADR 0044's speed floor
+* https://www.rfc-editor.org/rfc/rfc8216[RFC 8216: HTTP Live Streaming]
+* link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]
+* link:0090-an-idle-stream-session-keeps-its-segments-for-a-set-retention-and-a-short-disk-ends-the-longest-idle-first.adoc[ADR 0090]
+* https://github.com/streamarr/streamarr-server/issues/252[streamarr/streamarr-server#252]

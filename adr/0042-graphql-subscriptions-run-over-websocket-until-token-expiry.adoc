@@ -8,13 +8,13 @@ Accepted
 
 link:0002-graphql-over-rest.adoc[ADR 0002] makes GraphQL the delivery protocol.
 A change made after a query response stays invisible until the client loads the state again.
-Library administration, Profile watch state and library contents need changes delivered to open screens (https://github.com/streamarr/streamarr-server/issues/411[streamarr/streamarr-server#411], https://github.com/streamarr/streamarr-server/issues/165[streamarr/streamarr-server#165], https://github.com/streamarr/streamarr-server/issues/166[streamarr/streamarr-server#166]).
+Open screens must receive changes to Library administration, Profile watch state and library contents (https://github.com/streamarr/streamarr-server/issues/411[streamarr/streamarr-server#411], https://github.com/streamarr/streamarr-server/issues/165[streamarr/streamarr-server#165], https://github.com/streamarr/streamarr-server/issues/166[streamarr/streamarr-server#166]).
 
 The GraphQL specification leaves subscription transport, recovery and cache reconciliation to the application.
 Spring for GraphQL, Apollo Client and Apollo iOS all support the `graphql-transport-ws` protocol over WebSocket.
 
-link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016] bounds authority by the expiry of the access token, including authority used on an open connection.
-link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] runs one active server per database.
+link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016] limits authority to the access-token lifetime, even on open connections.
+link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] requires one active server per database.
 
 == Decision
 
@@ -26,63 +26,74 @@ image::diagrams/0042-subscription-lifecycle.png[One client session: query, open 
 
 === Subscription shape
 
-* Each subscription field names one domain change and takes the arguments that identify its scope.
+* Each subscription field names one domain change and takes arguments that identify the field's scope.
   The session supplies the identity, including the selected Profile.
 * Distinct changes use distinct fields, not one catch-all event field.
 * A payload carries the data that the screen needs: entity fields, list edges and authoritative counts.
 * Payload entities use the same types, fields and cache identities as query and mutation results.
   A change to a listed item carries the same edge that the list's query returns.
-  A removal returns a receipt with the identity and scope of the removed item.
+  The server returns a receipt with a removed item's identity and scope.
 * Subscription results do not use the mutation envelope of link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026].
 
 === Delivery
 
-* A subscription delivers changes after it registers, with no snapshot and no readiness message.
-  Streamarr accepts the gap between the initial query and the registration.
-* Delivery is best-effort current state: no replay, no durable history, no exactly-once delivery and no global order.
-  The server publishes each change as it happens, without default coalescing.
+* The server delivers changes after registering subscriptions, without snapshots or readiness messages.
+  Streamarr accepts the gap between the initial query and registering the subscription.
+* Current state arrives on a best-effort basis.
+  The server provides no replay, durable history, exactly-once delivery or global order.
+  The server publishes each change as it happens.
+  The server does not coalesce changes by default.
   Any stronger guarantee needs its own decision.
 * Domain state travels in the payload.
-  A failed scan is a Library whose status changes, not a subscription error.
-* A field error nulls only the affected data, and the operation keeps running.
+  A failed scan changes the Library's status without causing a subscription error.
+* A field error sets only the affected data to null.
+  The operation keeps running.
   A permanent refusal or a normal `complete` ends the operation for good.
 * Services publish ordinary domain events (link:0010-spring-application-events.adoc[ADR 0010]).
-  Subscriptions deliver a transactional change only after commit.
-* Every delivery queue is bounded, and a publisher never waits for a slow client.
-  Overflow ends the affected operation or connection; the server never drops an event silently.
-* Delivery runs in process on the single active server of ADR 0027.
+  Subscriptions deliver a transactional change only after the transaction commits.
+* Every delivery queue is bounded.
+  A publisher never waits for a slow client.
+  Overflow ends the affected operation or connection.
+  The server never drops an event silently.
+* ADR 0027's single active server delivers changes in process.
 
 === Transport and authority
 
 * Subscriptions use `graphql-transport-ws` over one shared WebSocket on `/graphql`.
   Queries and mutations stay on HTTP.
-* The opening HTTP handshake authenticates with the access cookie or a bearer header and keeps the origin check.
+* The server authenticates the opening HTTP handshake with the access cookie or a bearer header.
+  The server checks the origin.
   `connection_init` carries no credential.
-* A subscription authorizes from live facts once, when it opens (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
-  Each field requires the authority of the queries that load the same state, and delivered data obeys their visibility.
+* The server authorizes a subscription from live facts once, when the subscription opens (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
+  Each field requires the authority of queries for the same state.
+  Delivered data follows the queries' visibility rules.
 * Only a ServerAdmin reads a Library's operational state: its status, scan times, folder, editors and edit times.
-  A media file exposes no path, because the path reveals its Library's folder.
-* Share changes decide their recipients again for each change, because relationships to the shared Profile and its Household decide who may read a share (link:0024-identity-authority-by-relationship.adoc[ADR 0024]).
+  A media file exposes no path because the path reveals the folder of the file's Library.
+* The server rechecks who may receive each share change.
+  Relationships to the shared Profile and the Profile's Household determine who may read a share (link:0024-identity-authority-by-relationship.adoc[ADR 0024]).
 * Authority lasts until the opening access token expires.
-  This decision adds no immediate revocation.
-* At expiry the server closes the socket with a documented signal.
+  This decision adds no rule to revoke authority immediately.
+* When the token expires, the server closes the socket with a documented signal.
   The server sends no `complete` first, because `complete` would end the operations for good.
 * The client renews its token, opens a new socket and restores its operations.
 
 === Client obligations
 
 * Clients use ordinary normalized caching (link:0048-clients-keep-live-lists-in-their-normalized-cache.adoc[ADR 0048]), with no revision fields, tombstones or stale-response guards.
-  An older HTTP response may overwrite newer event data until a later event or a revalidation corrects it.
+  An older HTTP response may overwrite newer event data until a later event corrects the data or the client revalidates.
 * Live lists update without a prompt and respect the active filter and sort.
-  An insertion within the loaded range grows the list.
-  A removal, or an item that leaves the filter, shrinks the list without a replacement fetch.
-  Pagination stays usable, and counts come from authoritative changes.
-  The Home Continue Watching shelf caps growth (link:0046-home-continue-watching-keeps-a-cap-without-backfill-reads.adoc[ADR 0046]).
-* A client keeps a Library's subscriptions open while the viewer visits a title, and never pauses subscriptions for a hidden tab.
-* After a reconnect, a return online, a return to visibility or an event with errors, the client revalidates its queries silently.
+  Inserting an item within the loaded range grows the list.
+  When an item is removed or stops matching the filter, the list shrinks without fetching a replacement.
+  Pagination stays usable.
+  Counts come from authoritative changes.
+  The Home Continue Watching shelf grows only to its cap (link:0046-home-continue-watching-keeps-a-cap-without-backfill-reads.adoc[ADR 0046]).
+* A client keeps a Library's subscriptions open while the viewer visits a title.
+  The client never pauses subscriptions for a hidden tab.
+* The client silently revalidates queries after reconnecting, returning online, becoming visible again or receiving an event with errors.
   The client shows no stale-data indicator and does not poll.
 * A client retries recoverable connection failures without limit, with capped, jittered exponential backoff.
-* A Profile or Household switch starts a new identity: one Household and the Profile selected in it.
+* Switching Profile or Household starts a new identity.
+  An identity is one Household and the Profile selected in that Household.
   The client replaces the socket and the store at one boundary for each identity.
   Work started for the old identity never writes into the new identity's cache.
 
@@ -93,21 +104,24 @@ Explicitly deferred:
 
 == Consequences
 
-* A screen can stay stale after a missed change or a late response, until another event or a revalidation.
-* Payload design and client code must cover list membership, sorting, pagination and counts; normalization covers entity fields only.
+* Missed changes or late responses can leave screens stale until another event arrives or the client revalidates.
+* Payloads and client code must handle list membership, sorting, pagination and counts.
+  Normalizing data updates entity fields only.
 * Clients reconnect at least once per access-token lifetime, so each client transport needs explicit reconnection settings and tests.
 * A slow client loses an operation or a connection and recovers, so memory stays bounded.
 * Reverse proxies must pass WebSocket upgrades on `/graphql`.
-  More than one active server needs shared event distribution.
+  Multiple active servers must share events.
 
 == Rejected Alternatives
 
-* Polling as the routine update path — recurring requests and delayed updates.
-* Server-sent events or HTTP subscriptions — no supported path shared by the server and the Apple stack.
-* One catch-all subscription, or ID-only invalidation — hides purposes, or forces a query per event.
-* Completing operations before closing an expired socket — makes a temporary disconnect terminal.
-* Unlimited buffering, or waiting for a slow client — unbounded memory or delayed publishing.
-* A check on each cache write for whether its identity is still current — every new write path needed its own check.
+* Polling for routine updates repeats requests and delays updates.
+* The server and Apple stack share no supported path for server-sent events or HTTP subscriptions.
+* One catch-all subscription hides purposes.
+  ID-only invalidation forces a query per event.
+* Completing operations before closing an expired socket makes a temporary disconnect terminal.
+* Unlimited buffering leaves memory unbounded.
+  Waiting for a slow client delays publishing.
+* Checking whether each cache write's identity is current required a check in every new write path.
 
 == References
 

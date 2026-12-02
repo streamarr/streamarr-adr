@@ -276,7 +276,7 @@ The optional share of the server's internet upload that counted stream sessions 
 _Avoid_: bandwidth limit, bandwidth cap, upload limit (in code and docs, where it names the worker's segment upload limit), quota, throttle
 
 **Connection hint**:
-What the server holds about how much a viewer's connection carries: a measurement that a client took, the figures that a player sent with its requests, or an earlier playback session. A connection hint advises the server and binds nothing. It may change only what the server prepares: the variant that a multivariant playlist lists first and the extra variants that start early. It never removes a variant from a quality ladder, never changes the viewer's limits or a variant's bitrate, and it expires (ADR 0085).
+A connection hint is information the server holds about how much a viewer's connection carries. The server can get a connection hint from a measurement that a client took, the figures that a player sent with its requests, or an earlier playback session. The server treats a connection hint as advice, never as a constraint. The server may use a connection hint to prepare variants in only two ways. The server may choose which variant a multivariant playlist lists first. The server may also choose which extra variants start early. The server never uses a connection hint to remove a variant from a quality ladder or change the viewer's limits or a variant's bitrate. A connection hint expires (ADR 0085).
 _Avoid_: bandwidth limit, learned limit, connection speed (as a fact that the server knows), network class, playback probe (a worker's read of a media file)
 
 **Language override**:

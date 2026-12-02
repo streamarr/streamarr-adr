@@ -111,6 +111,7 @@ _Avoid_: probe reply, probe response, probe result (the result is one part of th
 A problem found when checking the container or stream properties reported by a media-file probe.
 A probe can succeed while the reported properties contain problems.
 The server derives each issue from the stored probe properties when it decides, and never stores an issue.
+An issue is neither a `ProbeFailure`, which reports a failed probe attempt, nor a `probe_error`, which records a terminal media error.
 _Avoid_: VideoPropertyIssue, MediaPropertyIssue, MediaFilePropertyIssue
 
 ### Video properties

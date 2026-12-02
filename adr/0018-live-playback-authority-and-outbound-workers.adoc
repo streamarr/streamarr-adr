@@ -8,7 +8,7 @@ Accepted
 
 A viewer's player fetches a playlist once and then requests media segments for hours.
 A playback token must therefore outlive the access-token lifetime that bounds ordinary API requests (link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016]).
-A check of the token's signature and expiry alone cannot see a logout, a disabled Account or a withdrawn share.
+The server cannot detect a logout, a disabled Account or a withdrawn share by checking only the token's signature and expiry.
 
 Streamarr once carried version counters in tokens to detect revocation.
 The counters needed token claims, a cache, a PostgreSQL notification feed and a session-mode connection pooler.
@@ -21,15 +21,18 @@ Inside that topology, a live database check and an in-memory stream session are 
 
 == Decision
 
-The server checks playback authority live on every playback request and keeps stream sessions only in its memory.
+The server checks playback authority live on every playback request.
+The server keeps stream sessions only in its memory.
 This ADR replaces ADR 0017.
 
 === Stream sessions are runtime state
 
 A stream session is a runtime aggregate that the server keeps in an in-memory registry.
 Streamarr stores no stream-session row, playback state machine, termination intent, generation, lease or cleanup ledger.
-A server restart drops every stream session, and clients start new ones.
-In this ADR, "playback" names the token and request surface, and "stream session" names the runtime aggregate.
+When the server restarts, the server discards every stream session.
+Clients start new stream sessions.
+In this ADR, "playback" names the token and request surface.
+The term "stream session" names the runtime aggregate.
 
 Exactly one server replica runs against a database at a time.
 link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] relies on that single replica.
@@ -38,24 +41,26 @@ The worker sessions of link:0069-transcode-workers-dial-out-and-the-worker-sessi
 
 === One live check guards every playback request
 
-Stream creation passes one live authority check against PostgreSQL.
+The server creates a stream only after one live authority check against PostgreSQL succeeds.
 Every playlist, initialization-segment, media-segment and direct-play request passes the same check (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
-The check reads current state on each request and trusts no cached claim.
+The server reads current state on each request.
+The server trusts no cached claim.
 link:0024-identity-authority-by-relationship.adoc[ADR 0024] defines what the check requires.
-Cedar policies decide whether the check allows the request (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
+The server uses Cedar policies to decide whether the check allows the request (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
 
 Each playback token names one stream session.
 The server denies a request for another stream session before the server queries the database.
-A request for a stream session that the registry no longer holds gets `404` without a query.
-Content-policy rules will join this same check.
-Content-policy rules will not bring back policy-version claims.
+The server returns `404` without querying the database when a request names a stream session that the registry no longer holds.
+The server will apply content-policy rules in the same check.
+Streamarr will not reintroduce policy-version claims for content-policy rules.
 
-A request that the check admitted before a revocation commits may finish.
-Every check after the commit denies.
-Deleting media during playback needs no extra authority machinery: later segment requests for that media get `404`.
+If the check admits a request before a revocation commits, the server may finish handling the request.
+The server denies the request if the check runs after the revocation commits.
+Deleting media during playback needs no extra authority machinery.
+The server returns `404` for later segment requests for the deleted media.
 
-Ordinary API tokens keep their claims until they expire, as ADR 0016 decides.
-Streamarr keeps no token version counters and no notification feed for them.
+Ordinary API tokens keep their claims until they expire, as ADR 0016 specifies.
+Streamarr keeps no token version counters and no notification feed for token version counters.
 
 image::diagrams/0018-live-playback-check.png[A playback request reaches the single server. The in-memory stream-session registry answers 404 when it holds no matching stream session. Otherwise the live authority check reads PostgreSQL and either serves the playlist, segment or file, or denies the request. A committed revocation makes the next check deny. A server restart empties the registry.]
 
@@ -68,19 +73,21 @@ Explicitly deferred:
 
 * A revocation takes effect at the next playback request, through one authoritative check.
 * Revocation on ordinary API requests stays bounded by the access-token lifetime.
-* Every playback request reads authority data from PostgreSQL, so the authority data needs indexes that keep the live check cheap.
-* A server restart ends every stream session, and players must start a new one.
+* The server reads authority data from PostgreSQL for every playback request.
+  The authority data therefore needs indexes that keep the live check cheap.
+* When the server restarts, every stream session ends.
+  Players must start a new stream session.
   Streamarr accepts that cost instead of recovering stream sessions.
-* Counter retirement removed the version claims, their cache and listener, the dedicated notification connection and the session-mode pooler requirement.
-* A design with several server replicas must add stream-session affinity or shared state deliberately.
+* Retiring the counters removed the version claims, the counters' cache and listener, the dedicated notification connection and the requirement for a session-mode pooler.
+* To run several server replicas, Streamarr must deliberately add stream-session affinity or shared state.
   The in-memory registry must not grow into an implicit distributed registry.
 
 == Rejected Alternatives
 
 * Persisted stream-session lifecycle and cleanup intent (ADR 0017) — it duplicates runtime state and turns deletion and restart recovery into a domain machine before Streamarr needs either.
-* Token version counters as the revocation authority — they need claims, a notification feed and a session-mode pooler, while a live check needs none of these.
-* Signature and expiry checks alone on playback tokens — they cannot see a revocation during a viewing that lasts hours.
-* A cached authority with a staleness bound — a playback token lives for a whole viewing, so any bound leaves a revoked viewer playing.
+* Token version counters as the revocation authority — token version counters need claims, a notification feed and a session-mode pooler. A live check needs no version claims, notification feed or session-mode pooler.
+* Signature and expiry checks alone on playback tokens — checking only the signature and expiry cannot detect a revocation during a viewing that lasts hours.
+* A cached authority with a staleness bound — a playback token lives for a whole viewing. Any bound therefore lets a viewer keep playing after authority is revoked.
 
 == References
 

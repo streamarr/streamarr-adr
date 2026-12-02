@@ -8,25 +8,28 @@ Proposed
 
 An operator gives the server a segment folder and one or more library folders.
 The segment folder holds the media segments and initialization segments of the server's stream sessions (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]).
-The segment store is the server module that writes each segment upload (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]), reads the stored segments back and deletes the stored segments.
+The segment store is the server module that writes each segment upload (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+The segment store also reads and deletes the stored segments.
 The local segment store keeps the stored segments on the server's own disk.
-The cleanup at the server's start runs only in a segment folder that carries the server's folder mark.
+When the server starts, the server cleans up only in a segment folder with the server's folder mark.
 
 A media file belongs to the operator.
-The server cannot get a deleted media file back, so the server must never delete a media file.
+The server cannot recover a deleted media file.
+The server must therefore never delete a media file.
 
-Before this decision, every path that deleted a stream session's folder deleted that folder recursively.
-Those paths run from the end of a stream session to the cleanup at the server's start.
-The recursive delete also entered any file system mounted below the stream session's folder.
-So a media file below a stream session's folder was lost when the stream session ended, or at the next start.
+Before this decision, the server always deleted a stream session's folder recursively.
+The delete paths ranged from the end of a stream session to the cleanup when the server started.
+The server also deleted recursively inside any file system mounted below the stream session's folder.
+So the server deleted a media file below a stream session's folder when the stream session ended or the server next started.
 
-The upload check also accepted any name that ends in `.mp4` or `.m4s`, so no delete rule could rely on the stored names.
+The server also accepted uploads with any name that ends in `.mp4` or `.m4s`.
+So no rule for deleting entries could rely on the stored names.
 
 This decision narrows how the server deletes a stream session's stored segments under ADR 0019.
 
 == Decision
 
-The server deletes below the segment folder only the entries in a closed set.
+Below the segment folder, the server deletes only the entries in a closed set.
 The closed set holds the entries that the segment store writes.
 Each name in the closed set is bound to one depth and one file type.
 
@@ -34,9 +37,11 @@ image::diagrams/0065-closed-set-delete.png[A segment folder tree. The folder mar
 
 The closed set holds these entries:
 
-* directly inside the segment folder: the folder mark, an upload's temporary file, and a stream session's folder named by the stream session's UUID;
-* inside a stream session's folder: the default variant's `init.mp4` and `segment<N>.m4s` files, and a variant's folder named by the variant's label;
-* inside a variant's folder: the variant's `init.mp4` and `segment<N>.m4s` files.
+* Directly inside the segment folder, the closed set holds the folder mark, an upload's temporary file, and a stream session's folder.
+The stream session's folder name is the stream session's UUID.
+* Inside a stream session's folder, the closed set holds the default variant's `init.mp4` and `segment<N>.m4s` files and a variant's folder.
+The variant's folder name is the variant's label.
+* Inside a variant's folder, the closed set holds the variant's `init.mp4` and `segment<N>.m4s` files.
 
 Every entry outside the closed set stays, including an entry with a closed-set name at another depth or of another file type.
 A folder that still holds a kept entry stays.
@@ -44,55 +49,58 @@ The folder mark stays.
 The server never follows a soft link.
 The closed set also applies inside a file system mounted below the segment folder.
 
-The upload check accepts only `init.mp4` and `segment<N>.m4s`.
-A new kind of stored file joins the closed set before the segment store writes that kind of file.
+The server accepts only uploads named `init.mp4` or `segment<N>.m4s`.
+The closed set must include a new kind of stored file before the segment store writes that kind of file.
 
-One delete routine inside the local segment store applies the closed set.
-Every delete path uses that routine, including the cleanup at the start.
+One routine inside the local segment store applies the closed set when the server deletes entries.
+Every code path that deletes entries uses that routine.
+The server also uses that routine to clean up when the server starts.
 
 The server is the only writer inside a configured segment folder while the server runs.
-The server does not defend against another writer that swaps an entry between a check and a delete.
+The server does not defend against another writer that swaps an entry after the server checks the entry but before the server deletes the entry.
 
 One server process uses one configured segment folder.
 The server takes no lock between server processes, because Streamarr runs one control-plane process (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
 When no segment folder is configured, every server process on a machine shares a default segment folder.
-The cleanup at the start deletes nothing in that default segment folder.
+When the server starts, the server deletes nothing in that default segment folder.
 
-Before the server creates or deletes anything at start, the server refuses a dangerous segment folder.
+When the server starts, the server refuses a dangerous segment folder before the server creates or deletes any entry.
 A segment folder is dangerous when the segment folder is the root folder, the server user's home folder, or a folder above that home folder.
 A segment folder is also dangerous when the segment folder lies inside or above a library folder, or inside or above the artwork storage folder (link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039]).
-The server compares real paths and reads no mount table.
+The server compares real paths.
+The server reads no mount table.
 
 Explicitly deferred:
 
-* Several server processes on one segment folder.
-The design of horizontal scaling revisits the single-process rule.
+* How several server processes share one segment folder.
+The single-process rule is revisited when horizontal scaling is designed.
 
 == Consequences
 
 * The server still deletes every stored segment of a stream session that ends, as ADR 0019 requires.
 * A media file moved into a stream session's folder stays, unless the media file matches the closed set.
-* The closed set does not tell who wrote an entry.
-A foreign entry that matches the closed set is deleted like a stored segment.
+* The closed set does not identify who wrote an entry.
+The server deletes a foreign entry that matches the closed set like a stored segment.
 For example, the server deletes `init.mp4` and `segment1.m4s` from a library's HLS folder mounted at a variant's folder.
-* Kept entries use disk space, so disk pressure may end more idle stream sessions than before.
+* Kept entries use disk space.
+So disk pressure may cause the server to end more idle stream sessions than before this decision.
 The server reports kept entries, so an operator can find and remove the kept entries.
-* A misconfigured segment folder stops the start instead of losing files.
+* If the segment folder is misconfigured, the server refuses to start instead of losing files.
 
 == Rejected Alternatives
 
-* A recursive delete of each stream session's folder: a moved media file or a mounted library is lost.
-* A mark in each folder that the server creates: a copied mark makes a foreign folder look like the server's folder.
-* A record in memory of the created files: a restart loses the record.
-* A persisted record of the files that the server wrote: ADR 0018 rejects a persisted cleanup ledger.
-* A mount table that detects a library mounted below the segment folder: such a mount is rare, and the closed set already limits the loss.
-* Refusing a segment folder that is not its own file system: the refusal proves nothing about later entries.
+* Delete each stream session's folder recursively. The server would delete a moved media file or a mounted library.
+* Mark each folder that the server creates. A copied mark makes a foreign folder look like the server's folder.
+* Record the created files in memory. The server loses the record when the server restarts.
+* Persist a record of the files that the server wrote. ADR 0018 rejects a persisted cleanup ledger.
+* Read a mount table to detect a library mounted below the segment folder. Libraries are rarely mounted below the segment folder. The closed set already limits which entries the server can delete.
+* Refuse a segment folder that is not its own file system. The server cannot prove anything about later entries by refusing the folder.
 
 == References
 
-* link:0008-server-generated-hls-playlists.adoc[ADR 0008]: the segment store interface that playlists read
+* link:0008-server-generated-hls-playlists.adoc[ADR 0008]: the segment store interface that the server uses to generate playlists
 * link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]: one control-plane process, and no persisted cleanup ledger
 * link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]: the segment folder, idle retention and disk-pressure eviction
 * link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]: the uploads that the segment store writes
 * link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039]: the artwork storage folder
-* https://github.com/streamarr/streamarr-server/issues/942[streamarr/streamarr-server#942]: the plan that implements this decision
+* https://github.com/streamarr/streamarr-server/issues/942[streamarr/streamarr-server#942]: the plan to implement this decision

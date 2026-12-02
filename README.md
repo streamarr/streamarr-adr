@@ -123,7 +123,7 @@ None at present.
 - [ADR 0098: One Server-Wide Preset Setting, Resolved through One Preset Scale, Fixes Each Variant's Preset for Its Life](adr/0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc)
 - [ADR 0099: The Server Names the Producers That Its Worker Pauses for a Seek's First Segment or Holds Back Far Ahead of the Viewer](adr/0099-the-server-names-producers-that-a-worker-pauses-or-holds-back.adoc)
 - [ADR 0100: When a Hardware Encoder Fails, the Server Moves the Requested Variant to the Same Codec's Software Encoder and the Worker Withdraws the Backend](adr/0100-a-failed-hardware-encoder-hands-the-requested-variant-to-software.adoc)
-- [ADR 0101: Playback and Library Scans Never Follow a Soft Link, and a Scan Stores What It Skips](adr/0101-playback-and-library-scans-never-follow-a-soft-link.adoc)
+- [ADR 0101: Direct Play and Library Scans Never Follow a Soft Link, and a Scan Stores What It Skips](adr/0101-direct-play-and-library-scans-never-follow-a-soft-link.adoc)
 - [ADR 0102: Each Client Plays Through Its Platform's Own Player](adr/0102-each-client-plays-through-its-platforms-own-player.adoc)
 - [ADR 0103: Each Quality Tier Is a 16:9 Picture Box in Either Orientation, and a Fixed Quality Has Its Tier's Box](adr/0103-each-quality-tier-is-a-16-9-picture-box-and-a-fixed-quality-has-its-tiers-box.adoc)
 - [ADR 0104: The Client Attests Its Network Route, and an Optional Upload Budget Leaves Variants Out of a Playlist](adr/0104-the-client-attests-its-network-route-and-an-optional-upload-budget-leaves-variants-out-of-a-playlist.adoc)

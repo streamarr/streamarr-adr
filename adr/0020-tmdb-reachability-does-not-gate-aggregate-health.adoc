@@ -8,69 +8,77 @@ Accepted
 
 The server reports health through Spring Boot Actuator.
 The root endpoint, `/actuator/health`, aggregates every health contributor into one status.
-The liveness and readiness groups include only the contributors that decide whether the server restarts or receives traffic.
+The liveness and readiness groups include only the contributors whose results determine whether the server restarts or receives traffic.
 Container healthchecks and uptime monitors can still point at the root endpoint.
 
 The server enriches metadata from TMDB through the provider abstraction of link:0006-tmdb-metadata-abstraction.adoc[ADR 0006].
-A TMDB health contributor reports whether TMDB answers.
+A TMDB health contributor reports whether TMDB responds.
 The first version of that contributor had three problems.
 
 * The contributor used the enrichment HTTP client.
   The enrichment client retries, honors rate limits and queues requests behind library work.
-  The root endpoint hung for tens of seconds, while liveness and readiness answered at once.
+  The root endpoint did not respond for tens of seconds.
+  The liveness and readiness endpoints responded at once.
 * The contributor called TMDB on every health request.
-  A monitor that polls the root endpoint every few seconds became a steady stream of third-party requests.
+  A monitor that polls the root endpoint every few seconds caused a steady stream of third-party requests.
 * An unreachable TMDB made the root status `DOWN`.
   A healthcheck on the root endpoint could then restart a server that still served playback, authentication and browsing.
 
 Spring Boot has no setting that keeps a contributor out of the root aggregate.
-A named group can include or exclude contributors, but the root endpoint always includes every contributor.
-A status order can rank a status below `UP`, so a contributor in that status cannot pull the aggregate below `UP`.
+A named group can include or exclude contributors.
+The root endpoint always includes every contributor.
+A status order can rank a status below `UP`.
+A contributor with a status below `UP` cannot lower the aggregate status below `UP`.
 
 == Decision
 
-TMDB reachability is a metadata-enrichment signal, not a traffic-admission signal.
+The TMDB health signal concerns whether the server can reach TMDB to enrich metadata.
+The TMDB health signal does not determine whether the server receives traffic.
 An unreachable TMDB never makes the server unhealthy.
 
 image::diagrams/0020-tmdb-health-signal.png[The TMDB health probe calls TMDB on its own client, apart from the enrichment client. An unreachable TMDB reports DEGRADED. The root health endpoint stays UP because DEGRADED ranks below UP. The metadata group answers 503. Liveness and readiness never include TMDB.]
 
-* An unreachable TMDB reports the custom status `DEGRADED`, never `DOWN`.
+* The TMDB contributor reports the custom status `DEGRADED` when TMDB is unreachable, never `DOWN`.
   `DEGRADED` means that the server is impaired but still serves traffic.
 * The root status order ranks `DEGRADED` below `UP`.
-  A `DEGRADED` contributor therefore cannot pull the root status down.
+  A `DEGRADED` contributor therefore cannot lower the root status.
 * A dedicated `metadata` health group holds the TMDB contributor.
-  The `metadata` group answers HTTP 503 while TMDB is unreachable.
-  Operators alert on the `metadata` group, not on the root status.
-* The probe uses its own HTTP client, with no cache, retries or rate limiting, and a short timeout.
+  The server returns HTTP 503 for the `metadata` group while TMDB is unreachable.
+  Operators use the `metadata` group to trigger alerts, not the root status.
+* The probe uses its own HTTP client.
+  The client does not cache responses, retry requests or limit the request rate.
+  The client uses a short timeout.
   The enrichment client keeps its own budgets.
-  A health probe never waits behind metadata work, and metadata work never competes with a health probe.
-* The server caches the probe's verdict for a configurable time.
-  Frequent polling therefore does not multiply into TMDB requests.
+  The server never queues a health probe behind metadata work.
+  Metadata work never competes with a health probe.
+* The server caches the probe's result for a configurable time.
+  Even when monitors poll frequently, the server does not call TMDB on every poll.
 
 Explicitly deferred:
 
-* Whether worker connectivity should gate the root status.
-  Worker connectivity gates the root status today.
+* We defer deciding whether the root status should depend on whether workers are connected.
+  Today, the root status depends on whether workers are connected.
   link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] removes the server's FFmpeg contributor and keeps that question open.
 
 == Consequences
 
-* A TMDB outage no longer restarts a healthy server.
+* A TMDB outage no longer causes a healthy server to restart.
 * The root endpoint stays fast.
-  The TMDB contribution finishes within the probe timeout instead of retrying or queueing behind enrichment.
+  The server completes the TMDB health check within the probe timeout.
+  The server does not retry the check or queue the check behind metadata work.
 * The root status never reveals a TMDB outage.
-  Operators must monitor the `metadata` group to alert on TMDB.
+  Operators must monitor the `metadata` group to trigger alerts about TMDB outages.
 * `DEGRADED` is part of the health vocabulary.
   Anything that parses health responses must accept `DEGRADED`.
-  Any other contributor that reports `DEGRADED` gets the same rank below `UP` in the root status.
-* The probe no longer exercises the enrichment client's retries, rate limiting or cache.
-  A healthy probe therefore does not prove that enrichment works.
+  The root status order ranks `DEGRADED` below `UP` for every other contributor that reports `DEGRADED`.
+* The probe no longer uses the enrichment client's retries, rate limiting or cache.
+  A healthy probe therefore does not prove that the server can enrich metadata.
 
 == Rejected Alternatives
 
-* Remove the TMDB contributor — the root status stops misreporting, but operators lose the only signal that enrichment is impaired.
-* Share the enrichment client and rely on its request timeout — the timeout bounds one HTTP exchange, not retries or rate-limit queueing, and health probes would compete with metadata work.
-* Leave the root status `DOWN` and point healthchecks at readiness — the root status would still misreport, and every operator would have to learn the workaround.
+* Remove the TMDB contributor — the root endpoint would stop reporting an incorrect status. Operators would lose the only signal that the server has trouble enriching metadata.
+* Share the enrichment client and rely on its request timeout — the timeout limits one HTTP exchange. The timeout does not limit how long the client retries requests or keeps requests in the rate-limit queue. Health probes would compete with metadata work.
+* Leave the root status `DOWN` and point healthchecks at readiness — the root endpoint would still report an incorrect status. Every operator would have to learn the workaround.
 
 == References
 

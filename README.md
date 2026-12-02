@@ -120,7 +120,7 @@ None at present.
 - [ADR 0095: An Encoded Attempt From a Later Segment Decodes From a Checked Source Keyframe](adr/0095-an-encoded-attempt-from-a-later-segment-decodes-from-a-checked-source-keyframe.adoc)
 - [ADR 0103: Each Quality Tier Is a 16:9 Picture Box in Either Orientation, and a Fixed Quality Has Its Tier's Box](adr/0103-each-quality-tier-is-a-16-9-picture-box-and-a-fixed-quality-has-its-tiers-box.adoc)
 - [ADR 0104: The Client Attests Its Network Route, and an Optional Upload Budget Leaves Variants Out of a Playlist](adr/0104-the-client-attests-its-network-route-and-an-optional-upload-budget-leaves-variants-out-of-a-playlist.adoc)
-- [ADR 0105: An Audio Encode Names Its Output Channel Layout, and Every Downmix Uses a Named Matrix and a True-Peak Limiter on the Channels It Sums](adr/0105-an-audio-encode-names-its-output-channel-layout-and-every-downmix-uses-a-named-matrix-and-a-true-peak-limiter.adoc)
+- [ADR 0105: An Audio Encode Names Its Output Channel Layout, and Every Downmix Uses a Named Matrix, and a True-Peak Limiter Holds Each Channel That a Downmix Sums](adr/0105-an-audio-encode-names-its-output-channel-layout-and-every-downmix-uses-a-named-matrix-and-a-true-peak-limiter.adoc)
 - [ADR 0109: The Probe Chooses One Standard Output Frame Rate per File](adr/0109-the-probe-chooses-one-standard-output-frame-rate-per-file.adoc)
 - [ADR 0110: Encoded Attempts From Later Segments Decode in Hardware](adr/0110-encoded-attempts-from-later-segments-decode-in-hardware.adoc)
 - [ADR 0111: A Client That Needs IDR Keyframes Gets a Copy Only When Every Keyframe Is Known to Be IDR](adr/0111-a-client-that-needs-idr-keyframes-gets-a-copy-only-when-every-keyframe-is-idr.adoc)

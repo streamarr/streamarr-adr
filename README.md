@@ -132,7 +132,7 @@ None at present.
 - [ADR 0105: An Audio Encode Names Its Output Channel Layout, and Every Downmix Uses a Named Matrix, and a True-Peak Limiter Holds Each Channel That a Downmix Sums](adr/0105-an-audio-encode-names-its-output-channel-layout-and-every-downmix-uses-a-named-matrix-and-a-true-peak-limiter.adoc)
 - [ADR 0106: When What Plays Differs from the Viewer's Choice, the Playback Session Names a Format Change and the Client Shows a Caution Symbol on the Control](adr/0106-the-playback-session-names-a-format-change-and-the-client-shows-a-caution-symbol.adoc)
 - [ADR 0107: A Copy That Runs Short After the Whole Source Has Ended Ends Playback Normally at Its Real End](adr/0107-a-copy-that-runs-short-after-the-whole-source-has-ended-ends-playback-normally.adoc)
-- [ADR 0108: A Playback Session Can Start at a Start Position, and HLS Marks It in the Multivariant Playlist](adr/0108-a-playback-session-can-start-at-a-start-position.adoc)
+- [ADR 0108: The Server Can Start a Playback Session at a Start Position and Marks the Start Position in the HLS Multivariant Playlist](adr/0108-a-playback-session-can-start-at-a-start-position.adoc)
 - [ADR 0109: The Probe Chooses One Standard Output Frame Rate per File](adr/0109-the-probe-chooses-one-standard-output-frame-rate-per-file.adoc)
 - [ADR 0110: Encoded Attempts From Later Segments Decode in Hardware](adr/0110-encoded-attempts-from-later-segments-decode-in-hardware.adoc)
 - [ADR 0111: A Client That Needs IDR Keyframes Gets a Copy Only When Every Keyframe Is Known to Be IDR](adr/0111-a-client-that-needs-idr-keyframes-gets-a-copy-only-when-every-keyframe-is-idr.adoc)

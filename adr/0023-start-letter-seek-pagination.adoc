@@ -7,70 +7,83 @@ Accepted
 == Context
 
 A library screen has an alphabet rail.
-A viewer picks a letter on the rail, and the client jumps to that letter's first item, the landing.
-The client then fills the rows above the landing with the end of the previous letter.
-Browsing stays continuous in both directions.
+A viewer picks a letter on the rail.
+The landing is the first item for the chosen letter.
+The client jumps to the landing.
+The client then fills the rows above the landing with the last items under the previous letter.
+A viewer can browse continuously in both directions.
 The `Library.items` connection receives the letter as the `startLetter` field of its `filter` argument.
 
 The server first treated `startLetter` as a filter.
 The filter blocked the rows above the landing in three ways.
 The filter removed every item before the letter from the list.
-A first page always reported that no previous page existed.
-Cursor validation rejected a later page that left the letter out.
-Forward paging from a jump to Q still worked, because the filter kept the items after Q.
+On the first page, the server always reported that no previous page existed.
+When the server validated a cursor, the server rejected a later page if the client omitted the letter.
+The client could still page forward after a jump to Q because the filter kept the items after Q.
 Only the rows above the landing were unreachable.
 
-link:0003-keyset-pagination.adoc[ADR 0003] pages lists by keyset.
-link:0014-protocol-agnostic-pagination.adoc[ADR 0014] pages every list through one shared pager.
-Under ADR 0014, a cursor continues only the list and the scope that issued the cursor.
+Under link:0003-keyset-pagination.adoc[ADR 0003], the server pages through lists by keyset.
+Under link:0014-protocol-agnostic-pagination.adoc[ADR 0014], the server pages through every list with one shared pager.
+Under ADR 0014, a cursor is valid only for the list and scope for which the server issued the cursor.
 
 == Decision
 
 Under TITLE sort, `startLetter` is a seek anchor, not a filter.
-The letter chooses where the first page lands in the library's full title ordering.
+The server uses the letter to choose where the first page starts in the library's full title ordering.
 The letter never changes which items the list holds.
 
 image::diagrams/0023-letter-jump.png[Under TITLE sort, a jump to Q lands between P and Q, the first page reads forward into Q, and previous pages cross into P. Under a date sort, the letter keeps only the Q items on every page.]
 
 * Under TITLE sort, the list's scope leaves out `startLetter`.
-  A cursor therefore continues the same list whether the client keeps the letter on later pages or drops the letter.
-* Cursor pages never apply the letter again.
-  The cursor's position decides where each later page starts.
-* When items precede the landing page, the first page after a jump reports `hasPreviousPage`.
+  The client can therefore continue the same list with a cursor whether the client keeps or drops the letter on later pages.
+* The server never applies the letter again on cursor pages.
+  The server uses the cursor's position to choose where each later page starts.
+* When items precede the landing page, the server reports `hasPreviousPage` on the first page after a jump.
   The page's cursors are ordinary cursors.
-  Backward pages cross into the previous letter through plain Relay pagination.
+  Clients can page backward into the previous letter's items through plain Relay pagination.
   Clients need no letter-specific logic after the first page.
 * Every landing page is one contiguous run of the title ordering.
-  `#` items form two runs of the title ordering: items that sort below `a` and items that sort above `z`.
-  In descending order, `#` lands on the items that sort below `a`, such as items that start with a digit.
-  Items that sort above `z` stay at the top of the ordering, and the viewer reaches those items by paging backward.
+  `#` items form two runs of the title ordering.
+  One run contains items that sort below `a`.
+  The other run contains items that sort above `z`.
+  In descending order, a `#` jump lands on the items that sort below `a`, such as items that start with a digit.
+  Items that sort above `z` stay at the top of the ordering.
+  The viewer reaches those items by paging backward.
   When no item sorts below `a`, a descending `#` jump lands at the top of the ordering.
-* Under every other sort, `startLetter` stays a filter on every page and stays part of the list's scope.
+* Under every other sort, `startLetter` stays a filter on every page.
+  The list's scope still includes `startLetter` under those sorts.
   A letter cannot be a position in a date or runtime ordering.
 * The letter index does not change.
-  The letter index counts a library's items per letter, and a seek does not change what a letter holds.
+  The letter index counts a library's items per letter.
+  The client does not change which items belong to a letter when the client seeks.
 * Explicitly deferred:
-** A backfill cursor for an empty landing page.
-   A jump past the last item returns an empty page that reports `hasPreviousPage` but carries no cursor for paging backward.
-   The alphabet rail enables only letters with a nonzero count, so the rail never reaches this case.
+** We defer a backfill cursor for an empty landing page.
+   When the client jumps past the last item, the server returns an empty page.
+   The server reports `hasPreviousPage` on the empty page.
+   The page carries no cursor for paging backward.
+   The alphabet rail enables only letters with a nonzero count.
+   The viewer therefore cannot jump past the last item through the alphabet rail.
 
 == Consequences
 
-* A letter jump followed by backfill works with plain Relay pagination on every client.
+* Every client can jump to a letter and then backfill through plain Relay pagination.
 * Under TITLE sort, `startLetter` cannot narrow a list to one letter's items.
-  The same field narrows the list under every other sort, so the field's meaning depends on the sort.
-  A rail letter sent under another sort would shrink the list to one letter, so the alphabet rail belongs to TITLE sort.
-* A jump reads from a position like any other page, so a jump costs about as much as a page read.
+  The `startLetter` field narrows the list under every other sort.
+  The field's meaning therefore depends on the sort.
+  If the client sent a rail letter under another sort, the server would narrow the list to one letter.
+  The alphabet rail therefore belongs to TITLE sort.
+* The server reads from a position for a jump, just as the server reads any other page.
+  A jump therefore costs about as much as reading a page.
 * The web and Apple clients depend on this contract.
-  A change to the contract changes both clients.
+  If the contract changes, both clients must change.
 
 == Rejected Alternatives
 
-* Keep the filter and drop the client's backfill — the product requires continuous browsing across the landing.
-* Build the backfill on the client with a second letter-filtered query — every client would rebuild the ordering and stitch page boundaries itself.
-* Keep the letter in the TITLE-sort cursor and make clients always resend the letter — validation would pass, but the filter would still wall off the pages above the landing.
-* Restrict the descending `#` landing page to both runs of `#` items — the page would skip every lettered item between the runs, and no cursor page could reach those items.
-* Land a descending `#` jump at the top of the ordering, as Z does — the jump would open on items above `z` instead of the digits most viewers mean by `#`.
+* Keep the filter and stop backfilling on the client. The product must let viewers browse continuously across the landing.
+* Build the backfill on the client with a second letter-filtered query. Every client would have to rebuild the ordering and join the pages at their boundaries.
+* Keep the letter in the TITLE-sort cursor and make clients always resend the letter. The server would validate the cursor successfully. The filter would still exclude the pages above the landing.
+* Restrict the descending `#` landing page to both runs of `#` items. The page would omit every lettered item between the runs. Clients could not reach those items through cursor pages.
+* Land a descending `#` jump at the top of the ordering, as a jump to Z does. The client would show items above `z` instead of items that start with digits. Most viewers mean digits when they choose `#`.
 
 == References
 

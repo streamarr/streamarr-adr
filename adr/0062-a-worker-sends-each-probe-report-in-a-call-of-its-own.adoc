@@ -8,7 +8,7 @@ Accepted
 
 A worker session is the long-lived gRPC call that a worker opens to the server (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018], link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
 The server sends commands on the worker session, and the worker sends events.
-The worker uploads each media segment in a call of its own (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+The worker uploads each media segment in a separate call (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
 
 A probe report is everything that a worker sends back for one probe attempt (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
 A probe report holds the result.
@@ -19,71 +19,82 @@ The server accepts at most 128 KiB in one message of any call.
 A larger result ended the worker session and every job attempt on that worker (https://github.com/streamarr/streamarr-server/issues/554[streamarr/streamarr-server#554]).
 
 The worker session has no flow control.
-Every later command and event waited behind a large probe report.
-After a cancel command, the server waits a bounded time for the worker's answer, and ends the worker session when no answer arrives in that time.
-On a slow link, the answer could wait behind another probe report past that bound.
-The server could not slow or refuse a probe report, and the server held the whole probe report in memory.
-The contract, the worker and the server each held the probe report limits as fixed values, so the server could not change a limit without a new worker.
+A large probe report delayed every later command and event.
+After a cancel command, the server waits a bounded time for the worker's answer.
+The server ends the worker session when no answer arrives in that time.
+On a slow link, another probe report could delay the worker's answer past that bound.
+The server could not slow or refuse a probe report.
+The server held the whole probe report in memory.
+The contract, the worker and the server each held the probe report limits as fixed values.
+The server therefore could not change a limit without a new worker.
 
 == Decision
 
-A worker sends each probe report in a report call of its own.
+A worker sends each probe report in a separate report call.
 The worker session carries only commands and short events.
 
 image::diagrams/0062-probe-report-calls.png[One connection between a worker and the server carries the worker session, segment upload calls and report calls]
 
 The worker opens the report call when the probe report is ready, not when the probe starts.
-The worker makes at most one report call for each probe attempt, and only while the worker session that started the attempt lasts.
-The server accepts one report call for each probe attempt, only from the worker's live worker session, and answers once.
+The worker makes at most one report call for each probe attempt.
+The worker makes the call only while the worker session on which the attempt started remains active.
+The server accepts one report call for each probe attempt, only from the worker's live worker session.
+The server answers once.
 
 A probe attempt that ends without a probe report ends with a short event on the worker session.
-A canceled attempt ends that way, and so does an attempt whose report call ended without the server's answer.
+The worker sends the event for canceled attempts and attempts whose report calls ended without the server's answer.
 The worker answers every cancel command with that event, never with a report call.
 The server counts a probe until the server answers the report call, the report call fails, the event arrives, or the worker session ends.
 The probe timeout stops when the first message of the report call reaches the server (ADR 0032).
 
-The server owns the probe report limits.
+The server sets the probe report limits.
 The server states the limits when the server accepts a worker session.
-The limits cover the report calls at once, the probe report's length, the keyframes, the measured keyframe intervals and the result's length.
-The limits on a probe report's content are server settings, so the server can change those limits without a new worker.
-The worker checks the limits before sending, and the server checks the limits before decoding anything.
+The server limits the number of report calls at once.
+The server limits the probe report's length and the result's length.
+The server also limits the number of keyframes and the number of measured keyframe intervals.
+The limits on a probe report's content are server settings.
+The server can change those limits without a new worker.
+The worker checks the limits before sending the probe report.
+The server checks the limits before decoding any part of the probe report.
 
 The report call is flow controlled, so the worker sends only as fast as the server reads.
 One gRPC deadline bounds each report call, as one bounds each segment upload.
 The server answers before the server stores the probe report.
-The worker never resends a probe report, and the server's probe retry covers a failed report call.
+The worker never resends a probe report.
+If a report call fails, the server retries the probe.
 
-Probe reports never take calls or memory from segment uploads.
+Probe reports never use calls or memory reserved for segment uploads.
 The limit on report calls leaves room on the connection for the worker session and the segment uploads.
-The server holds probe reports in a memory budget of their own.
-The probe reports of playback probes go first, in the worker's queue for report calls and in the server's budget.
+The server holds probe reports within a separate memory budget.
+The worker prioritizes the probe reports of playback probes in the queue for report calls.
+The server prioritizes those probe reports when allocating memory.
 
 Explicitly deferred:
 
-* Removing the cap on a result's titles and handler names, which needs a new probe version.
-* Resuming a probe report that failed partway.
-* A separate connection for probe reports.
+* Remove the cap on a result's titles and handler names. We need a new probe version first.
+* Resume sending a probe report if the report call fails partway.
+* Use a separate connection for probe reports.
 
 == Consequences
 
-* No command or event waits behind a probe report.
+* Probe reports never delay commands or events.
 * The server, not the limit for one message, sets how large a probe report can be.
 * A file above the keyframe limit reports its keyframes as unavailable and plays through an encode (ADR 0032).
 * Many large probe reports at once can still strain the server's heap.
   A ServerAdmin can lower the limits or the workers' capacities.
 * Every probe attempt that the server does not cancel costs one call, even for a short probe report.
-* A failed report call runs the probe again in full, even a long keyframe packet scan.
+* If a report call fails, the server repeats the whole probe, even when the probe is a long keyframe packet scan.
 * A raised limit applies only to later probes.
   A stored outcome stays until the file or the probe version changes (ADR 0032).
-* With several server instances, a report call must reach the instance that holds the worker session, as a segment upload must.
+* With several server instances, report calls and segment uploads must reach the instance that holds the worker session.
 
 == Rejected Alternatives
 
 * Raise the limit for one message — large probe reports would still travel without flow control beside commands and events.
-* Send the result in parts on the worker session — commands and events would still wait behind the parts.
-* Open the report call when the probe starts — a long scan would hold a call while carrying nothing.
-* End a canceled attempt with a report call — the server reads nothing from that probe report, and the call could wait past the server's bounded wait.
-* Share one memory budget with segment uploads — a large probe report could delay a segment that playback waits for.
+* Send the result in parts on the worker session — the parts would still delay commands and events.
+* Open the report call when the probe starts — the worker would hold a call without sending anything during a long scan.
+* End a canceled attempt with a report call — the server reads nothing from that probe report. The report call could remain pending beyond the server's bounded wait.
+* Share one memory budget with segment uploads — a large probe report could delay a segment that the player needs.
 
 == References
 

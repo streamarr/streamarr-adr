@@ -6,31 +6,32 @@ Accepted
 
 == Context
 
-link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] runs each media file's probe through one scheduled task.
+Under link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032], one scheduled task runs each media file's probe.
 Each keyframe packet scan runs as a durable step of its own.
 A worker runs three kinds of probe work.
-A playback probe is a probe that a playback request waits for.
+A playback probe is a probe that the server awaits before answering a playback request.
 A background probe is any other probe, such as a probe that a scan requested.
 A keyframe packet scan reads every packet of the chosen video stream.
 Bitrate scan chunks use the keyframe packet scan capacity (link:0054-workers-measure-each-stream-bitrate-and-a-copy-advertises-its-measured-peak.adoc[ADR 0054]).
 
 Probes once shared the worker's playback slots with job attempts.
 A worker with one slot ran one probe at a time, whatever the worker's core count.
-A scan then delayed playback, and most of a large host's CPU stayed idle during the scan.
+A scan then delayed playback.
+Most of a large host's CPU stayed idle during the scan.
 
 Workers differ in size, from a small container to a many-core server.
-Only the worker sees the worker's host: the host's other services, the host's disks and the cores that the worker's job attempts use.
+Only the worker can observe the host's other services, the host's disks and the cores that the worker's job attempts use.
 
 == Decision
 
 Each worker grants the server a separate capacity for each kind of probe work.
 The worker grants a playback probe capacity, a background probe capacity and a keyframe packet scan capacity.
-Job attempts never take a probe capacity.
-link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] decides which encodes run.
+Job attempts never use a probe capacity.
+The server decides which encodes run under link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044].
 
-The server never sends an item beyond a granted capacity.
-The server decides only the order in which queued work goes out.
-Playback probes go first, background probes go next, and keyframe packet scans go last.
+The server never sends probe work beyond a granted capacity.
+The server decides only the order in which to send queued work.
+The server sends playback probes first, background probes next and keyframe packet scans last.
 Each probe request names the probe's kind, so the worker knows which capacity the probe uses.
 The server adds up the capacities of the connected compatible workers.
 Only the dispatcher's job limits (link:0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc[ADR 0062]) cap that sum.
@@ -44,46 +45,52 @@ The server's counts never fall below the worker's counts.
 The worker therefore accepts every probe that the server sends while no capacity drops.
 
 Only the worker adapts the background probe capacity.
-The capacity grows while probes use the capacity and the host keeps up.
+The worker increases the capacity while probes use the capacity and the host can handle the load.
 A brake halves the capacity.
-The worker applies a brake when the worker's own job attempts produce below the speed floor, and once when a job attempt starts.
+The worker applies a brake when the worker's job attempts produce media below the speed floor.
+The worker also applies a brake once when a job attempt starts.
 The worker also applies a brake when the server cancels a probe that reached the probe timeout.
-Where the host reports Linux pressure stall information, high IO pressure also applies a brake.
+Where the host reports Linux pressure stall information, the worker also applies a brake when IO pressure is high.
 https://github.com/streamarr/streamarr-transcode-worker/issues/104[streamarr/streamarr-transcode-worker#104] adds that brake to the worker.
-After the host shows congestion, the capacity grows back more slowly.
-A worker setting can hold the background probe capacity at a set value, which turns every brake off.
+After the host shows congestion, the worker increases the capacity more slowly.
+A worker setting can hold the background probe capacity at a set value.
+The worker then disables every brake.
 
 The worker measures each job attempt's production speed from the attempt's own media segments.
-The worker reports each media segment's production time with the segment's upload, and ADR 0044's headroom reads the same reports.
+The worker reports each media segment's production time when uploading the segment.
+The server uses those reports to calculate ADR 0044's headroom.
 
 The worker grants no keyframe packet scan capacity while any job attempt runs.
 The worker runs background probes and keyframe packet scans at the lowest CPU priority and playback probes at normal priority.
 
 A worker can lower a capacity at any time.
 Work that already runs keeps running.
-The worker refuses a probe that arrives beyond a lowered capacity before ffprobe starts.
-The server treats that refusal as a busy worker: the probe stays queued without a failure.
+Before starting ffprobe, the worker refuses any probe that would exceed a lowered capacity.
+The server then considers the worker busy.
+The server keeps the probe queued without recording a failure.
 
 Explicitly deferred:
 
-* A brake from held segment requests, which only the server sees.
+* Apply a brake based on held segment requests.
+Only the server sees held segment requests.
 
 == Consequences
 
 * A scan never delays playback, because a probe never takes a job attempt's place or a playback probe's unit.
 * A large first scan probes as fast as each worker's cores and storage allow.
-* The worker contract carries each capacity, each probe's kind, each cancel's reason and each media segment's production time.
-* While nothing plays, background probes can load every core of the host and slow another service on the same host until a brake applies.
+* The worker contract carries each capacity, each probe's kind, why each probe was canceled and each media segment's production time.
+* While nothing plays, background probes can load every core of the host.
+Background probes can slow another service on the same host until the worker applies a brake.
 * On a host without pressure stall information, the probe timeout is the only sign of a busy disk, so the first probes that time out together still time out.
 * A scan runs more slowly while a worker plays, and keyframe packet scans wait until playback ends.
 
 == Rejected Alternatives
 
-* Keep one shared slot pool for probes and job attempts: playback waited for the scan, and more slots admitted encodes that the CPU could not run at speed.
-* Keep a fixed server-wide probe limit: the limit leaves a large worker idle and overloads a small worker.
-* Let the server compute each worker's capacity: the server cannot see the worker's host.
-* Keep one probe capacity for every kind of probe and order by priority: accepted background work would hold the units that a playback probe needs.
-* Reserve a fixed share of cores for playback: the reserve wastes cores while nothing plays and cannot protect an encode larger than the reserve.
+* Keep one shared slot pool for probes and job attempts. Playback waited for the scan. More slots admitted encodes that the CPU could not run at speed.
+* Keep a fixed server-wide probe limit. The limit leaves a large worker idle and overloads a small worker.
+* Let the server compute each worker's capacity. The server cannot see the worker's host.
+* Keep one probe capacity for every kind of probe and order probes by priority. Accepted background work would hold the units that a playback probe needs.
+* Reserve a fixed share of cores for playback. The reserve wastes cores while nothing plays and cannot protect an encode larger than the reserve.
 
 == References
 

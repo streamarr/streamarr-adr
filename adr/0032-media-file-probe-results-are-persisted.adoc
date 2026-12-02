@@ -6,101 +6,106 @@ Accepted
 
 == Context
 
-link:0013-stream-decision-architecture.adoc[ADR 0013] decides playback from a media file's probe properties.
+The server decides playback from a media file's probe properties (link:0013-stream-decision-architecture.adoc[ADR 0013]).
 Before this decision, every stream session ran ffprobe.
-Every playback start waited for that probe.
+Playback started after the probe finished.
 Probe properties belong to the media file, so the server can learn them once per file.
-link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] moves ffprobe to the worker, so the result crosses the worker contract as typed facts.
+The worker runs ffprobe (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+The result crosses the worker contract as typed facts.
 A source file can change while a probe reads the file.
 A later release can add probe facts.
 
 == Decision
 
-The server persists each media file's probe outcome, and playback reads only the stored outcome.
+The server persists each media file's probe outcome.
+Playback reads only the stored outcome.
 
 image::diagrams/0032-probe-outcome-lifecycle.png[A scan, the watcher or playback requests a probe of one file; the file's scheduled task probes the file on a worker; the server stores the outcome only when the requested inputs still match; playback and scans read the stored outcome; a changed source snapshot deletes the outcome, and a new probe version queues a re-scan while the old outcome stays playable]
 
 === What the server stores
 
-A probe outcome is one container row and one row per stream, in typed columns.
+A probe outcome uses typed columns in one container row and one row per stream.
 The server stores no raw ffprobe JSON, no summary columns and no property issues.
-link:0036-video-contracts-share-vocabulary-and-dynamic-range-facts.adoc[ADR 0036] derives each property issue from the stored facts.
+The server derives each property issue from stored facts (link:0036-video-contracts-share-vocabulary-and-dynamic-range-facts.adoc[ADR 0036]).
 
 A probe outcome is either a success or a typed terminal probe error.
-A success can leave a fact unknown, such as an output frame rate that the frame-rate rule refused.
+Probes can succeed with unknown facts, such as an output frame rate that the frame-rate rule refused.
 A missing container row means that no probe of the file has completed.
 The media file's status gains no probe values.
 
 Each outcome records the requested inputs that produced the outcome: the source snapshot and the probe version.
 The source snapshot is the file's size and modification time.
-A changed source snapshot deletes the outcome with its stream rows and stream end times.
+When the source snapshot changes, the server deletes the outcome, stream rows and stream end times.
 
 The probe computes each fact once, such as a codec string or the output frame rate.
 Playback only reads the fact.
-Playback reads the chosen video stream and the audio streams that link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043] selects.
+Playback reads the chosen video stream and the audio streams specified by link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043].
 Each job names the chosen video stream's index.
 
 The probe reads the chosen video stream's keyframe positions from a container index that the probe trusts.
 For any other source, a durable keyframe packet scan finds the keyframe positions.
 A new probe of an unchanged source keeps the positions that a keyframe packet scan read while both probe versions share one media time zero.
-The kept positions stay until the new outcome's keyframe packet scan replaces them.
+The kept positions stay until the new outcome's keyframe packet scan replaces the positions.
 
 === How probes run
 
 One scheduled task per media file runs that file's probe, within the capacities of link:0074-workers-grant-probe-capacities-and-playback-probes-go-first.adoc[ADR 0074].
-Scans, the watcher and playback share one enqueue operation, which saves the latest requested inputs.
+Scans, the watcher and playback enqueue probes through one operation that saves the latest requested inputs.
 The server publishes an outcome only when the attempt's inputs still match the latest requested inputs.
 One atomic step checks the inputs and writes the outcome, without a claim or a lease.
 
 The server reads the source snapshot before and after each probe.
-A change discards the result, and the server probes the file again once the file goes quiet.
-Only an observed file change waits for a quiet period.
+If the source snapshot changes, the server discards the result and probes again after a quiet period.
+The server waits for a quiet period only after observing a file change.
 Bulk scans and probe version refreshes probe unchanged files at once.
 
 A scan waits for each requested probe until the probe has an outcome or a failure recorded after the request.
 Newer inputs or a removed media file also end the wait.
-A stopped scan does not wait for probes, as link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] decides for every stop.
+A stopped scan does not wait for probes, as link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] requires for every stop.
 
-Transient failures record why the attempt failed and retry with capped backoff.
+For transient failures, the server records the reason and retries with capped backoff.
 A busy worker, a cancel or the server's own shutdown records no failure.
-Consecutive contract violations for the same inputs stop the retries after a fixed limit and store a terminal probe error.
-Unlike other terminal errors, that terminal error lets a scan probe the file again, because only a worker fix can change the reply.
-Every other transient failure retries without a limit.
+The server stops retrying after consecutive contract violations for the same inputs reach a fixed limit.
+The server stores a terminal probe error.
+Unlike other terminal errors, this error lets a scan probe the file again.
+Only a repaired worker can change the reply.
+The server retries every other transient failure without a limit.
 https://github.com/streamarr/streamarr-server/issues/649[streamarr/streamarr-server#649] adds the contract-violation limit.
 
 === Probe versions
 
-Each change that adds probe facts raises the probe version, and each version reports every earlier fact.
+Each change that adds probe facts raises the probe version.
+Each version reports every earlier fact.
 Probe versions are numbered in the order in which they ship.
 A job that needs a newer fact goes only to a worker that lists that fact's probe version.
 
-On an upgrade to a new probe version, the server queues a re-scan itself.
-Older readable outcomes stay playable until the new outcomes replace them.
+When the server's probe version rises, the server queues a re-scan.
+Older readable outcomes stay playable until new outcomes replace the older outcomes.
 A migration must delete outcomes that the server can no longer read.
 
 === Playback
 
-Playback of a file without a usable outcome moves the file's scheduled task to the front of the queue as a playback probe.
-The playback request then waits for the stored outcome within a configured bound.
-The request returns the typed not-ready error when the bound passes, when no compatible worker is connected or when the attempt fails with a retryable reason.
-A stored terminal probe error returns as a typed payload error, as link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] decides.
+To play a file without a usable outcome, the server moves the file's scheduled task to the queue's front as a playback probe.
+The server then waits for the stored outcome within a configured bound.
+The server returns the typed not-ready error when the bound expires, no compatible worker is connected or the attempt fails with a retryable reason.
+The server returns a stored terminal probe error as a typed payload error under link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026].
 
 Explicitly deferred:
 
-* Exposing probe properties in GraphQL.
-* A mutation that lets a ServerAdmin request another probe.
-* Hashing file contents to detect changes.
-* Selecting a video stream other than the chosen video stream.
-* Reading the frames of video streams other than the chosen video stream.
-* Typed codec profiles of audio streams.
+* Expose probe properties in GraphQL.
+* Let a ServerAdmin request another probe through a mutation.
+* Hash file contents to detect changes.
+* Select a video stream other than the chosen video stream.
+* Read the frames of video streams other than the chosen video stream.
+* Give audio streams typed codec profiles.
 
 == Consequences
 
-* A large first scan keeps the library scanning until every requested probe has a result.
+* A library's large first scan continues until every requested probe has a result.
 * Every new probe fact costs a re-scan of every library.
 * A source without a trusted container index plays through an encode until the source's keyframe packet scan finishes.
-* A file whose bytes change while its size and modification time stay the same keeps its old facts.
-* A file that contract violations stopped stays unplayable until a scan, a changed source or a new probe version retries the file.
+* The server keeps a file's old facts if the bytes change without changing the size or modification time.
+* After contract violations stop retries, the file stays unplayable until a scan, changed source or new probe version triggers another probe.
 
 == Rejected Alternatives
 

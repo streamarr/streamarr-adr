@@ -7,21 +7,23 @@ Accepted
 == Context
 
 link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] introduced outbound transcode workers.
-The server's repository and jar built both the server and the worker.
-Local playback ran FFmpeg inside the server, and remote workers were optional.
+The server and the worker shared the server's repository and jar.
+Local playback ran FFmpeg inside the server.
+Remote workers were optional.
 
 Issue https://github.com/streamarr/streamarr-server/issues/248[streamarr/streamarr-server#248] proposed a Maven reactor to keep server code out of the worker jar.
-A clean split was hard, because the server's local execution path and the worker shared the FFmpeg engine.
+Separating the server and worker code was hard because the server's local execution path and the worker shared the FFmpeg engine.
 The server's tests also constructed the real worker inside the server's own process.
 
-Streamarr wants a worker that deploys and scales on its own.
+Streamarr wants to deploy and scale the worker independently.
 When every FFmpeg process runs on a worker, the server no longer needs the engine.
 The two repositories then share only the Protobuf contract.
 
 == Decision
 
 The transcode worker is a separate service.
-The worker lives in its own repository, `streamarr/streamarr-transcode-worker`, and ships as its own image.
+The worker has its own repository, `streamarr/streamarr-transcode-worker`.
+The worker ships as its own image.
 The server runs no FFmpeg and no ffprobe.
 
 image::diagrams/0033-worker-boundary.png[The server publishes the contract, workers dial out to the server, and both read the same media tree]
@@ -29,15 +31,15 @@ image::diagrams/0033-worker-boundary.png[The server publishes the contract, work
 === Execution
 
 Workers run every transcode, every remux and every probe.
-Every HLS playback needs a worker, including compatible media that FFmpeg remuxes into HLS (link:0007-transcode-first-with-smart-remux.adoc[ADR 0007]).
-Direct play needs no worker, because the server sends the source file itself (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
+Every HLS playback needs a worker, even when FFmpeg only remuxes compatible media into HLS (link:0007-transcode-first-with-smart-remux.adoc[ADR 0007]).
+Direct play needs no worker because the server sends the source file (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
 
 The server requests probes over the worker session (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
 The server sends a probe only to a worker that advertised probe support when the worker registered.
 A worker without probe support can still transcode.
 
-The server's aggregate health reports worker connectivity.
-Server liveness and readiness exclude worker availability.
+The server's aggregate health reports whether workers are connected.
+Server liveness and readiness do not depend on whether workers are available.
 The server stays reachable with zero workers, so that workers can establish sessions.
 
 === Media access
@@ -47,22 +49,27 @@ The server and every eligible worker mount the same media tree through their sou
 Local mount paths may differ.
 Workers mount the source media read-only.
 An installation with several nodes needs storage that every eligible worker node can read at once.
-link:0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc[ADR 0076] confines FFmpeg to the media root.
+link:0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc[ADR 0076] requires the worker to confine FFmpeg to the media root.
 
 === Deployment
 
 Kubernetes installations run workers in a separate Deployment.
-Worker replicas have their own replica count, resource requests and node placement, independent of the server.
-The server Deployment runs one replica (ADR 0018) and stops the old server before it starts the new one (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
+The worker replica count, resource requests and node placement do not depend on the server.
+The server Deployment runs one replica (ADR 0018).
+The server Deployment stops the old server before starting the new server (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
 A small installation may run one colocated worker beside the server, such as a sidecar in the server's Pod.
-link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] decides the worker's runtime, health probes and transport security.
+link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] defines the worker's runtime, health probes and transport security.
 
 === Contract ownership
 
-The server repository owns the worker contract's proto file, checks the proto with Buf and publishes the contract to the Buf Schema Registry.
-The worker consumes the generated Java SDK and keeps no copy of the proto.
-Neither repository publishes a shared engine artifact, and neither repository builds a Maven reactor.
-link:0075-worker-contract-changes-stay-wire-compatible.adoc[ADR 0075] decides how the contract changes and how a new operation rolls out.
+The server repository owns the worker contract's proto file.
+The server repository checks the proto with Buf.
+The server repository publishes the contract to the Buf Schema Registry.
+The worker uses the generated Java SDK.
+The worker keeps no copy of the proto.
+Neither repository publishes a shared engine artifact.
+Neither repository builds a Maven reactor.
+link:0075-worker-contract-changes-stay-wire-compatible.adoc[ADR 0075] defines how the contract changes and how to introduce a new operation.
 
 === Tests and build assets
 
@@ -73,7 +80,7 @@ The FFmpeg buildpack, runtime lock, notices and smoke tests live in the worker r
 Explicitly deferred:
 
 * Direct access to object storage, such as S3-compatible services (https://github.com/streamarr/streamarr-server/issues/77[streamarr/streamarr-server#77]).
-* Multiple control-plane replicas, as ADR 0018 already defers.
+* ADR 0018 already defers multiple control-plane replicas.
 * Segment delivery from a worker straight to a client or to an object store.
 * A worker mode that runs inside the server's process.
 * Aggregate health that ignores worker availability.
@@ -84,21 +91,23 @@ Explicitly deferred:
 The default Compose file includes a colocated worker.
 Local development needs a running worker for playback and scans.
 * Single-node installations also exercise remote dispatch and recovery.
-* Every change to FFmpeg handling ships in a new worker image.
-* A change that crosses the boundary needs a contract publication, worker support and a new worker image for the server's tests.
+* Every change to how workers handle FFmpeg ships in a new worker image.
+* A change across the server-worker boundary requires the server repository to publish the contract.
+The worker must support the same change.
+The server's tests must use a new worker image.
 * ADR 0018 keeps live playback authority and outbound worker sessions.
 ADR 0033 replaces ADR 0018's local execution path and single image.
-* link:0004-processbuilder-over-jni.adoc[ADR 0004]'s single image with and without GPU now describes the worker image.
+* link:0004-processbuilder-over-jni.adoc[ADR 0004]'s single image with and without GPU is now the worker image.
 
 == Rejected Alternatives
 
-* A Maven reactor in the server repository — the reactor separates the jars but keeps a shared engine that a later split would have to publish.
-* Publishing the engine and contract as Maven artifacts — only the worker needs the engine, and Buf already publishes the contract.
-* Copying the proto into the worker repository with a drift check — two copies need synchronizing when both repositories can use the published module.
-* A separate proto repository — the extra repository and release workflow serve a contract that one server owns.
-* Keeping the engine in both repositories — every FFmpeg command and process change would land twice.
+* A Maven reactor in the server repository — the reactor separates the jars but keeps a shared engine. If the server and worker later use separate repositories, the shared engine must be published.
+* Publishing the engine and contract as Maven artifacts — only the worker needs the engine. Buf already publishes the contract.
+* Copying the proto into the worker repository with a drift check — both repositories would need to keep two copies in sync. Both repositories can already use the published module.
+* A separate proto repository — only one server owns the contract, so an extra repository and release workflow are unnecessary.
+* Keeping the engine in both repositories — developers would have to make every FFmpeg command and process change in both repositories.
 * Keeping ffprobe in the server — both repositories would need the FFmpeg buildpack and runtime pin.
-* Probing anew on every playback start — every playback start would wait for a worker round trip, and scans would have no probe data.
+* Probing anew on every playback start — a worker round trip would delay every playback start. Scans would have no probe data.
 
 == References
 

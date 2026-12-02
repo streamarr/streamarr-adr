@@ -6,84 +6,95 @@ Accepted
 
 == Context
 
-link:0003-keyset-pagination.adoc[ADR 0003] pages lists by keyset, and GraphQL exposes those pages as Relay cursor connections.
-Services once built Relay connections and encoded cursors themselves.
-Relay connections are specific to GraphQL, so those services coupled the service layer to one protocol.
-link:0005-tdd-and-behavior-testing.adoc[ADR 0005] keeps service tests protocol-agnostic.
+link:0003-keyset-pagination.adoc[ADR 0003] requires services to paginate lists by keyset.
+GraphQL exposes those pages as Relay cursor connections.
+Services themselves once built Relay connections and encoded cursors.
+Relay connections are specific to GraphQL.
+The services therefore coupled the service layer to one protocol.
+link:0005-tdd-and-behavior-testing.adoc[ADR 0005] requires protocol-agnostic service tests.
 
-Lists also paged in several different ways.
+Services also paginated lists in several different ways.
 Some cursors carried the whole media filter.
-Some cursors carried only an item ID and looked up that item's row, so the next page failed once an administrator removed the item.
-Some lists paged in memory.
-Every list repeated reverse handling, over-fetching and cursor checks, and the patterns drifted apart.
+Some cursors carried only an item ID.
+Streamarr looked up that item's row to load the next page.
+The next page failed once an administrator removed the item.
+Services paginated some lists in memory.
+For every list, developers repeated the code to paginate in reverse, over-fetch rows and check cursors.
+The patterns drifted apart.
 
 == Decision
 
-Services page every cursor-paginated list through one shared pager over positions.
+Services paginate every cursor-paginated list through one shared pager over positions.
 The GraphQL adapter owns cursors and Relay connections.
 
 image::diagrams/0014-shared-pager-layers.png[Client, GraphQL adapter, shared pager and keyset read, with a removed item's position anchoring the next page]
 
 === Services return protocol-agnostic pages
 
-A service returns a page: the items, each item's position, and whether a next and a previous page exist.
+A service returns a page with the items, each item's position, and whether a next and a previous page exist.
 Services never depend on Relay types.
 The GraphQL adapter turns a page into a Relay connection.
 Only the GraphQL adapter encodes and decodes cursors.
-Streamarr serves its API through GraphQL only (link:0002-graphql-over-rest.adoc[ADR 0002]), so no other adapter ships.
+Streamarr serves its API through GraphQL only (link:0002-graphql-over-rest.adoc[ADR 0002]).
+Streamarr ships no other adapter.
 A future REST adapter would map the same page to its own protocol.
 
 === One pager builds every page
 
-* A list declares its order: the type of value the list sorts by, and one direction.
-* A list reads rows beyond a position in that order, up to a limit.
-* The shared pager turns those reads into a page and its flags.
-  The shared pager alone handles over-fetching, the row at the cursor's position and reverse paging.
-* Ties on the sort value break by item ID, in the same direction as the sort value.
+* For each list, specify the type of sort value and one direction.
+* Read rows beyond a position in the list's order without exceeding a limit.
+* The shared pager builds a page and the page's flags from those rows.
+  Only the shared pager over-fetches rows, handles the row at the cursor's position and paginates in reverse.
+* Break ties on the sort value by item ID, in the same direction as the sort value.
 
 === A position needs no row
 
 * A position is a typed sort value and an item ID.
 * When the item that a cursor names has left the list, the next page starts where that item was.
-  No list fails a cursor because the cursor's item was removed.
+  Streamarr never rejects a cursor because the cursor's item was removed.
 * The shared pager rejects a position whose value cannot belong to the list's order, such as text for a list ordered by time.
 
 === A cursor continues one list and scope
 
 * A cursor encodes a position, the list's name and a fingerprint of the list's scope, such as the Profile.
-* A cursor continues only the list and scope that issued the cursor.
-  A cursor from another list or scope fails with `INVALID_CURSOR`.
-* Cursor decoding is total.
-  Any cursor that a client sends either yields a position or fails with `INVALID_CURSOR`.
-  One rejection boundary wraps every decoding step, so a new field or check cannot let a different error through.
+* Streamarr accepts a cursor only for the list and scope for which Streamarr issued the cursor.
+  The GraphQL adapter rejects a cursor from another list or scope with `INVALID_CURSOR`.
+* The GraphQL adapter always decodes a cursor or rejects the cursor.
+  For any cursor that a client sends, the GraphQL adapter either returns a position or rejects the cursor with `INVALID_CURSOR`.
+  The GraphQL adapter rejects cursors at one boundary that covers every step needed to decode a cursor.
+  Even with a new field or check, the GraphQL adapter cannot return a different error.
 
 === Every list pages in SQL
 
-* Every list reads its rows beyond a position through one shared keyset query.
-* No list loads its rows to sort or slice a page in memory.
-* When a rule needs facts beyond the page, the list reads those facts in a second small query and keeps the rule in one place.
+* Streamarr reads each list's rows beyond a position through one shared keyset query.
+* Streamarr never loads a list's rows to sort or slice a page in memory.
+* When a rule needs facts beyond the page, Streamarr reads those facts in a second small query.
+  Streamarr keeps the rule in one place.
 
 === Order keys appear only on live lists
 
 Edges expose an order key only on lists that publish live changes (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
-Every list can compute the key, so adding live changes to another list changes only the schema.
+Streamarr can compute the order key for every list.
+To add live changes to another list, change only the schema.
 
 == Consequences
 
-* The service layer stays independent of GraphQL, and a new protocol adapter needs no service change.
-* A new list writes only its order and its read; page flags, cursors and removed-item handling come with the shared pager.
+* The service layer stays independent of GraphQL.
+  A new protocol adapter requires no changes to services.
+* For a new list, developers specify only the order and how to read rows.
+  The shared pager provides page flags, supports cursors and handles removed items.
 * Each list's integration test extends one shared paging contract.
-* After an administrator removes the device, block or invitation that a page ended on, the next page loads instead of failing.
-* A continued page costs one query while the cursor's item stays in the list.
-  When the item has left the list, one more small query decides the flag on the cursor's side.
+* After an administrator removes the device, block or invitation at the end of a page, the next page loads instead of failing.
+* Streamarr runs one query to load the next or previous page while the cursor's item stays in the list.
+  When the cursor's item has left the list, the shared pager runs one more small query to set the flag on the cursor's side.
 
 == Rejected Alternatives
 
-* Keep ID-only cursors that look up their item's row — a removed item fails the next page, and every list needs its own lookup query.
-* Let each list keep its own page assembly — every list repeats over-fetching, reverse handling and cursor checks, and the patterns drift apart.
-* Sign cursors — a forged position moves only within lists the caller may already read, so validating the decoded position against the list's order suffices.
-* Translate each decoding step's failures where the failure happens — every new field or check could let a different error through.
-* Page small lists in memory — a list that looks small can grow without notice.
+* Keep ID-only cursors and look up the row for each cursor's item. The next page fails when the cursor's item is removed. Every list needs a separate query to look up the row.
+* Build pages separately for each list. Developers would repeat the code to over-fetch rows, paginate in reverse and check cursors. The patterns would drift apart.
+* Sign cursors. A caller who forges a position can move only within lists the caller may already read. Streamarr need only check the decoded position against the list's order.
+* Translate errors at each step that decodes a cursor. Every new field or check could cause the GraphQL adapter to return a different error.
+* Paginate small lists in memory — a list that looks small can grow without notice.
 * Expose the order key on every connection — lists without live changes would carry a field that no client reads.
 
 == References

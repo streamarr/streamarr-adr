@@ -6,21 +6,24 @@ Accepted
 
 == Context
 
-link:0067-spring-security-authenticates-accounts-with-argon2id-passwords-and-an-mfa-policy.adoc[ADR 0067] decides how an Account proves who it is.
-This ADR decides what a session holds after that proof.
-link:0068-each-client-carries-session-tokens-the-way-it-can-protect-them.adoc[ADR 0068] decides how each client carries the session's tokens.
+link:0067-spring-security-authenticates-accounts-with-argon2id-passwords-and-an-mfa-policy.adoc[ADR 0067] defines how an Account authenticates.
+This ADR defines what authenticated sessions hold.
+link:0068-each-client-carries-session-tokens-the-way-it-can-protect-them.adoc[ADR 0068] defines how each client carries the session's tokens.
 
-link:0015-authorization-profiles-and-content-controls.adoc[ADR 0015] and link:0024-identity-authority-by-relationship.adoc[ADR 0024] need every request to name the Account, the session, the context Household and, after selection, the selected Profile.
-A database read on every request would make every API surface pay for revocation.
+link:0015-authorization-profiles-and-content-controls.adoc[ADR 0015] and link:0024-identity-authority-by-relationship.adoc[ADR 0024] require every request to name the Account, session and context Household.
+After the Account selects a Profile, requests must also name the selected Profile.
+Reading the database for every request would make every API surface pay to check for revoked sessions.
 Streamarr needs a short, hard bound on how long a revoked session keeps API access.
 Playback needs immediate revocation, because a player keeps one playback token for a whole stream session.
 
 == Decision
 
 An Account session lives as long as its refresh token family.
-A refresh token is an opaque random secret, and the server stores only its digest.
-Every redemption consumes the refresh token and issues a successor.
-Redemption of a consumed refresh token counts as theft and revokes the whole family.
+A refresh token is an opaque random secret.
+The server stores only the token's digest.
+The server consumes each redeemed refresh token and issues a successor.
+Redeeming a consumed refresh token counts as theft.
+The server revokes the whole family.
 
 One honest race is exempt.
 Browser tabs share one cookie jar, so two tabs can redeem the same refresh token at once.
@@ -33,17 +36,18 @@ Requests carry short-lived access tokens.
 An access token is a JWT that the server signs with ES256.
 Validating an access token needs only the public verification keys.
 Only the server holds the private signing key.
-A future transcode worker or edge verifier could therefore verify a token but never mint one.
+A future transcode worker or edge verifier could therefore verify tokens but never mint tokens.
 Each access token names its signing key by `kid`.
 Key rotation has two phases.
 The server publishes the incoming public key before it signs with that key.
-The server keeps a retired key for verification until every token it signed has expired.
+The server keeps retired verification keys until all tokens signed with those keys expire.
 The server publishes the public keys at `/.well-known/jwks.json`.
 A public key grants no authority, so any future external verifier must also check live authority.
 
-Every token carries `exp`, and the server validates `exp` with zero leeway.
+Every token carries `exp`.
+The server validates `exp` with zero leeway.
 A token without `exp` is malformed.
-The access-token lifetime is configuration: ten minutes by default, and never more than fifteen minutes.
+The configurable access-token lifetime defaults to ten minutes and never exceeds fifteen minutes.
 Access-token expiry is the outer bound of API revocation, so configuration cannot stretch that bound.
 Access tokens carry the scope and context that ADR 0024 defines.
 A token issued from another token, such as a Profile-scoped token after Profile selection, never outlives its source token.
@@ -51,43 +55,46 @@ Only setup, login, refresh, password change, invitation acceptance and the winni
 
 image::diagrams/0016-refresh-token-family.png[A refresh token family rotates from R1 to R2 to R3, login and each redemption issue a short-lived access token, and revoking the family stops refresh at once while the last access token runs to its expiry]
 
-Revocation uses two channels.
+The server revokes access through two channels.
 API surfaces accept bounded staleness.
 Revoking a session stops refresh at once.
-An access token that the server already issued keeps its API reach until its `exp`.
+An access token already issued by the server retains API access until `exp`.
 A revoked session therefore loses API access within one access-token lifetime.
 Role and context claims share that bound.
 Playback cannot accept that bound, because a playback token lives for a whole stream session.
-link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] therefore checks live authority on every playback request.
-A password change requires the current password, revokes every session and refresh token family of the Account, and issues exactly one replacement session to the caller.
+The server therefore checks live authority on every playback request under link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018].
+Changing a password requires the current password.
+The server revokes every session and refresh token family of the Account.
+The server issues exactly one replacement session to the caller.
 
-Renewal always passes through the refresh endpoint.
+Clients always renew tokens through the refresh endpoint.
 In a browser, one service worker serves every tab of the origin and alone calls the refresh endpoint.
-The server never slides an access token and never reissues one on the access token's own authority.
-An expired access token fails with an expired-token code that differs from other authentication failures, so a client knows that refresh and retry will work.
+The server never extends access-token lifetimes or reissues tokens on an access token's own authority.
+The server rejects expired access tokens with a distinct expired-token code.
+Clients therefore know refreshing and retrying will work.
 Like login, refresh returns the access token's expiry in the response body, because browser script cannot read an `httpOnly` cookie.
 Refresh runs as one transaction that holds the session lock from redemption through issuance.
-A logout that commits first therefore refuses the redemption.
+If logout commits first, the server therefore refuses to redeem the token.
 A failure after rotation rolls the rotation back, so the client keeps a usable token family.
 
 A playback token is the one token that outlives the ordinary access-token lifetime.
 A playback token authorizes only playback of one stream session.
 A playback token expires at that stream session's media end (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]) plus the configured session-retention window.
-That expiry covers one full traversal plus a bounded budget for pauses and slow playback.
+That expiry allows playback from start to finish plus bounded time for pauses and slow playback.
 The server never renews a playback token, because a player fetches a playlist once and then requests segments for hours.
 
 == Consequences
 
-* A revoked session keeps API reach for at most one access-token lifetime. Immediate revocation is a playback property of ADR 0018.
+* A revoked session retains API access for at most one access-token lifetime. Immediate revocation is a playback property of ADR 0018.
 * Rotation, reuse detection, digest-at-rest storage and the grace window are server features, not optional client behavior.
-* The server absorbs refresh races between browser tabs.
-* An operator must publish an incoming signing key before the server signs with it.
+* The server handles refresh races between browser tabs.
+* An operator must publish an incoming signing key before the server signs with that key.
 
 == Rejected Alternatives
 
 * Sliding or self-renewing access tokens — whoever holds the token keeps it alive forever, with no theft signal and no database check at refresh.
 * A minutes-scale lifetime as the only playback guard — players replay segment URLs for hours, so only a per-request authority check can revoke playback mid-stream.
-* Symmetric HMAC signing — simpler in one process, but every verifier would also hold the power to mint tokens.
+* Symmetric HMAC signing — signing is simpler in one process, but every verifier could also mint tokens.
 * Version counters or a shared cache for cross-instance invalidation — strict expiry and ADR 0018's live playback authority cover the topology without new infrastructure.
 
 == References

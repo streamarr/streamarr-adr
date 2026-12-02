@@ -7,7 +7,7 @@ Accepted
 == Context
 
 Each image type of an item, person or company has one logical artwork set.
-The logical artwork set contains every generated size of that image.
+The logical artwork set contains every generated size of the image of that type.
 To replace a logical artwork set, Streamarr reads the paths of the old images, deletes the old image rows, and inserts the new image rows.
 No image row survives that sequence, so no lock on an image row can guard the whole set.
 
@@ -17,14 +17,15 @@ The waiting transaction then continued without reading the paths of the first re
 The waiting transaction deleted the rows of the first replacement and left the files of the first replacement orphaned.
 
 An in-memory mutex prevents duplicate work inside one server instance.
-An in-memory mutex cannot coordinate several server instances or a direct caller of the service.
+An in-memory mutex cannot coordinate several server instances or a caller that calls the artwork replacement service directly.
 
 Streamarr handles artwork in durable steps (https://github.com/streamarr/streamarr-server/issues/412[streamarr/streamarr-server#412]).
 Each item, person or company has at most one artwork request and one scheduled task.
 For a request with changed sources or a stronger refresh mode, Streamarr starts a new generation of the artwork request (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
 The scheduled task ordinarily runs one artwork attempt at a time.
 Two attempts can still overlap.
-For example, Streamarr can run a dead execution again while the first attempt is still finishing.
+For example, Streamarr can find an execution of the scheduled task dead.
+Streamarr can run the scheduled task again while the dead execution's artwork attempt is still finishing.
 
 Slow providers or network storage can delay downloading images, processing images and writing files.
 That work must not lengthen a database critical section.
@@ -46,14 +47,17 @@ The replacement transaction takes its locks in one fixed order:
 
 . Take the advisory lock before any row lock.
 . Lock the owner's row so another transaction cannot delete the owner during the replacement.
-. Lock the artwork request row of the attempt's generation, so a refresh cannot replace the artwork request and a completion cannot remove the artwork request mid-replacement.
+. Lock the artwork request row of the attempt's generation.
+  While Streamarr replaces artwork, the lock prevents Streamarr from replacing the artwork request to refresh artwork.
+  The lock also prevents Streamarr from removing the artwork request when Streamarr completes the request.
 . Lock the image rows.
 
 Every replacement of a logical artwork set uses the same lock identity and the same order.
 Advisory locks are cooperative.
 The advisory lock does not protect SQL that skips the lock.
 
-An attempt is obsolete when its owner no longer exists or the artwork request no longer has the attempt's generation.
+An attempt is obsolete when the attempt's owner no longer exists.
+An attempt is also obsolete when the artwork request is gone or the request's current generation differs from the attempt's generation.
 An obsolete attempt saves nothing, stores no result, and deletes the files it wrote.
 
 Streamarr limits how long a transaction can wait for locks.
@@ -80,7 +84,7 @@ The replacement that commits last stays.
 == Consequences
 
 * Concurrent replacements on several server instances keep one coherent logical artwork set.
-  The replacements delete the original files and the losing files.
+  Streamarr deletes the files of the replaced artwork set and of each replacement that does not stay.
 * A waiting replacement holds a database connection.
   The timeout bounds the wait.
   Streamarr performs only database work in the critical section.
@@ -95,9 +99,9 @@ The replacement that commits last stays.
 
 * Row locks alone — Streamarr deletes the locked rows. A waiting transaction can therefore miss the paths of the replacement that commits first.
 * An in-memory mutex alone — the mutex cannot coordinate several server instances.
-* A non-blocking advisory try-lock — Streamarr surprises the user when Streamarr drops a forced refresh. Streamarr must retry a dropped attempt just as Streamarr retries an attempt that times out.
+* A non-blocking advisory try-lock — Streamarr would surprise the user by dropping a forced refresh. Streamarr would need to retry a dropped attempt just as Streamarr retries an attempt that times out.
 * Serializable transactions with retries — serializable transactions are heavier and still need a retry policy. The advisory lock names the serialized resource directly.
-* A durable work queue for replacements alone — the scheduled task of the artwork steps already leases, recovers and coalesces the work.
+* A durable work queue for replacements alone — the scheduled task of the artwork steps already runs one execution at a time. The scheduled task runs the work again after a failure. Streamarr merges requests for one subject.
 
 == References
 

@@ -626,7 +626,7 @@ Where playback of a stream session ends. For multiplexed HLS copying a selected 
 _Avoid_: real end, scanned video end, true duration
 
 **Bitrate scan**:
-A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. It uses the keyframe packet scan capacity, after any keyframe packet scan, and runs at the lowest CPU priority (ADR 0054). For a file that gets no keyframe packet scan, the bitrate scan also records the keyframe fact (ADR 0111).
+A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. It uses the keyframe packet scan capacity (ADR 0054). For a file that gets no keyframe packet scan, the bitrate scan also records the keyframe fact (ADR 0111).
 _Avoid_: deep analysis, extensive analysis, packet scan (unqualified), bitrate probe
 
 **Measured bitrate**:

@@ -1,0 +1,87 @@
+= ADR 0091: A Stream Copy Changes the Source Video Only Through the Bitstream Rewrites That the Decision Lists, and the Worker Applies Them in Its Own Code
+
+== Status
+
+Accepted
+
+== Context
+
+A bitstream rewrite is a change the worker makes to copied video without decoding the stream.
+A stream copy plays source video without an encode and costs no encoder capacity.
+Some clients accept the source's PQ or HLG base but cannot play the Dolby Vision or HDR10+ information.
+Without a rewrite, those clients need an encode.
+
+The pinned FFmpeg build's filters that strip Dolby Vision examine only each sample's last NAL unit.
+The filters miss RPUs elsewhere and every enhancement-layer unit except the last.
+A copy could retain RPUs while the playlist advertises HDR10, and a player could show wrong colors.
+
+Under link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037], each job attempt delivers fragmented MP4 from one FFmpeg process's standard output.
+Every job attempt of a variant writes the same initialization segment.
+link:0036-video-contracts-share-vocabulary-and-dynamic-range-facts.adoc[ADR 0036] records the dynamic-range facts a copy keeps or changes.
+
+== Decision
+
+A stream copy leaves source video unchanged except for listed bitstream rewrites.
+The worker keeps HDR10+ messages and Dolby Vision RPUs unless a listed rewrite changes those features.
+The decision lists every bitstream rewrite.
+The worker applies exactly the listed rewrites and no others.
+The produced-output check confirms every listed rewrite and finds no unlisted change.
+The playlist describes the output after the rewrites.
+
+The decision can list these bitstream rewrites:
+
+* Strip Dolby Vision.
+The worker removes every RPU, every enhancement-layer unit and the Dolby Vision configuration record.
+The copy plays on its PQ or HLG base.
+* Strip HDR10+.
+The worker removes HDR10+ messages.
+* Convert single-track Dolby Vision profile 7 to profile 8.1.
+link:0092-the-worker-converts-dolby-vision-profile-7-to-profile-8-1-in-java.adoc[ADR 0092] decides the conversion.
+* Normalize the Dolby Vision configuration record.
+The worker writes the record the output needs instead of the source's record.
+* Name the assumed source matrix.
+The worker writes the server's assumed source matrix into an H.264 copy's parameter sets and sample entry.
+The worker changes no coded picture.
+
+The decision lists profile 7 conversion only alongside the rewrite that normalizes the configuration record.
+link:0013-stream-decision-architecture.adoc[ADR 0013] decides when the server lists each rewrite.
+The server never strips Dolby Vision from profile 5 or 10.0 because neither has a playable base.
+The server never strips Dolby Vision from profile 8.2 or 9 because those streams keep RPUs under their SDR base.
+A copy that keeps Dolby Vision strips HDR10+ by default.
+A measurement on an Apple TV of a source that carries both formats can change that default.
+
+The worker applies every rewrite in its own code to the fragmented MP4 from the job attempt's one FFmpeg process.
+The worker rewrites the initialization segment and each media segment before the worker delivers those segments.
+A copy with rewrites still runs one FFmpeg process per job attempt.
+Every job attempt of a variant lists the same rewrites and therefore writes the same initialization segment, as ADR 0037 requires.
+
+Each worker declares the bitstream rewrites that the worker supports.
+The server sends a job only to a worker that declares every listed rewrite.
+If no connected worker declares a required rewrite, the server plans no copy and the client receives an encode.
+In Original, that encode plays in Auto (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
+The assumed source matrix rewrite is the one exception.
+Without a connected worker that declares that rewrite, the server plans the copy without the matrix rewrite.
+Once the decision lists the matrix rewrite, every job attempt of that copy lists the matrix rewrite.
+
+== Consequences
+
+* A copy that strips Dolby Vision or HDR10+ plays the source's HDR base without an encode, so the copy costs no encoder capacity.
+* The worker owns the parsing of HEVC NAL units, AV1 OBUs and H.264 sequence parameter sets in every rewritten copy.
+* Tests can exercise rewrites without FFmpeg.
+* Workers receive no jobs listing undeclared rewrites, so no worker receives a copy the worker would fail.
+* While no connected worker declares a required rewrite, every client that needs that copy receives an encode that costs encoder capacity.
+
+== Rejected Alternatives
+
+* Stripping Dolby Vision with the pinned build's bitstream filters `hevc_metadata=remove_dovi=1`, `dovi_rpu=strip=1` or `av1_metadata=remove_dovi=1` — the HEVC filters miss RPUs and enhancement-layer units that are not last in their sample.
+* Rewriting in a pipe between two FFmpeg processes — every copy with a rewrite would run a second FFmpeg process, which costs more worker CPU and memory than rewriting the delivered fragments.
+* Assuming that every connected worker supports a rewrite once the pinned worker image has the rewrite — a worker that predates the pin would fail the copy, spend a format attempt and drop the viewer to an encode.
+
+== References
+
+* link:0013-stream-decision-architecture.adoc[ADR 0013]
+* link:0036-video-contracts-share-vocabulary-and-dynamic-range-facts.adoc[ADR 0036]
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]
+* link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]
+* link:0092-the-worker-converts-dolby-vision-profile-7-to-profile-8-1-in-java.adoc[ADR 0092]
+* https://github.com/streamarr/streamarr-server/issues/396[Explicit video decision and bitstream rewrites]

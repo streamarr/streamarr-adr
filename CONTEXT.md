@@ -182,14 +182,14 @@ _Avoid_: profile (unqualified), DV profile
 A minimal enhancement layer: the second HEVC layer of a Dolby Vision profile 7 stream when that layer adds no picture detail to the base layer.
 An RPU describes a MEL when its NLQ parameters, the parameters that tell a dual-layer decoder how to add the residual, hold an offset of 0, a `vdr_in_max` of exactly 1, a dead-zone slope of 0 and a dead-zone threshold of 0 for every color component.
 A stream is MEL when an RPU describes a MEL and no RPU describes a FEL.
-A copy converts a single-track MEL stream to profile 8.1, and each RPU that describes a MEL keeps its mapping curves (ADR 0036).
+A copy converts a single-track MEL stream to profile 8.1, and each RPU that describes a MEL keeps its mapping curves (ADR 0092).
 _Avoid_: empty enhancement layer, dummy layer, EL (unqualified), enhancement layer (unqualified) for the type
 
 **FEL**:
 A full enhancement layer: the second HEVC layer of a Dolby Vision profile 7 stream when that layer carries residual picture detail that a dual-layer decoder adds to the base layer.
 An RPU describes a FEL when its NLQ parameters are anything other than a MEL's, or when it uses floating-point coefficients.
 A stream is FEL when any RPU describes a FEL.
-A copy converts a single-track FEL stream to profile 8.1 (ADR 0036).
+A copy converts a single-track FEL stream to profile 8.1 (ADR 0092).
 Each RPU that describes a FEL gets identity mapping curves in place of its own, and each RPU that describes a MEL keeps its curves, whatever the stream's type.
 The converted copy loses the residual picture detail, because Streamarr does not compose a FEL on a device.
 _Avoid_: full layer, complete enhancement layer, lossless profile 7, EL (unqualified), enhancement layer (unqualified) for the type
@@ -344,7 +344,7 @@ _Avoid_: actual output, transcoded output
 **Bitstream rewrite**:
 A change that the worker makes to a copied video stream without decoding it, such as stripping Dolby Vision or HDR10+, converting Dolby Vision profile 7 to profile 8.1, normalizing the Dolby Vision configuration record, or naming the assumed source matrix.
 The decision lists every bitstream rewrite of a stream copy, and the worker applies exactly the listed rewrites to the fragmented MP4 that FFmpeg writes.
-A stream copy passes the source video through unchanged apart from its listed bitstream rewrites (ADR 0036).
+A stream copy passes the source video through unchanged apart from its listed bitstream rewrites (ADR 0091).
 _Avoid_: bitstream filter (an FFmpeg component), transform, conversion (unqualified), remux
 
 ### Segment delivery

@@ -16,25 +16,33 @@ Before this decision, a request for an unproduced segment got `404` after a fixe
 === The advertised playlist is a delivery obligation
 
 On-demand media playlists advertise every segment of the stream session's segment list and close with `EXT-X-ENDLIST` (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
-This is an intentional deviation from RFC 8216 §6.2.1, and it narrows ADR 0008's compliance consequence.
+The server intentionally advertises every segment up front despite RFC 8216 §6.2.1.
+The deviation narrows ADR 0008's compliance consequence.
 Every advertised segment is a delivery obligation.
 The server never withdraws, gaps or substitutes an advertised segment.
 The bytes of a stored segment never change.
 
-image::diagrams/0019-held-segment-request.png["A held segment request. The static playlist advertises every segment. The server holds the request and publishes preparing. Producer progress restarts the stall clock. A dead or stalled producer gets a replacement on the next untried worker. A stored segment answers 200 and publishes ready. The server answers 503 after exhausted recovery, to a superseded request that needs a relocation or a resume, after the wait that follows a memory refusal, and at shutdown."]
+image::diagrams/0019-held-segment-request.png["A held segment request. The static playlist advertises every segment. The server holds the request and publishes preparing. Producer progress restarts the stall clock. A dead or stalled producer gets a replacement on the next untried worker. A stored segment answers 200 and publishes ready. The server answers 503 when every live worker has failed, to a superseded request that needs a relocation or a resume, when the server gives up waiting after a memory refusal, and at shutdown."]
 
 The server refuses an advertised segment only with `503 Service Unavailable`, with no body and no `Retry-After`.
-The server answers `503` after exhausted recovery, for a superseded request that needs a relocation or a resume, after the wait that follows a memory refusal (link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]), and at shutdown.
+The server answers `503` when:
+
+* Every live worker has failed.
+* A superseded request needs relocation or resume.
+* The server gives up waiting after a memory refusal (link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]).
+* The server shuts down.
 
 When a source ends early, the worker pads an encoded variant to the advertised end with the last frame and silence.
 The worker reports the early end as a typed report, not a failure.
 The server never starts a job attempt past the last segment that holds source frames.
-A copied variant cannot be padded, and link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052] decides that case.
+Workers cannot pad copied variants.
+The server follows link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052].
 
 === A held segment request lasts while its producer makes progress
 
 A held segment request is a request for an advertised media segment that the server holds open while a producer prepares the segment.
-The server holds the request while the producer lives and makes progress, never for a fixed time.
+The server holds the request while the producer lives and progresses.
+The server sets no fixed deadline.
 A stored segment, an upload chunk and a worker's progress report each restart the stall clock (ADR 0037).
 A long merged segment therefore needs no allowance of its own.
 A new job attempt gets a startup budget that covers its preroll.
@@ -42,32 +50,32 @@ The server replaces a producer that makes no progress within the stall threshold
 
 The server answers a held segment request as soon as its segment is stored.
 When the producer dies, the server at once starts a replacement attempt or answers `503`.
-The server never polls.
+The server never polls to detect a stored segment or a dead producer.
 The server sends no response headers before the segment is ready.
 
 The server publishes a preparing-or-ready state for each held segment request over the GraphQL subscriptions of link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042].
 Every client shows its waiting states from this state.
-Only the web player also uses the state to choose quality.
+Only the web player also chooses quality from the preparing-or-ready state.
 
 [[decision-held-at-shutdown]]
 === A shutdown answers held segment requests at once
 
 When the server shuts down, the server answers every held segment request with `503` at once.
-The server does so before the web server waits for its open requests.
+The server answers before the web server awaits open requests.
 link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] decides the rest of the shutdown.
 
 === Recovery is pulled by the request
 
 When a player requests a segment that no live producer covers, the server starts a new producer at that segment.
 The new producer emits a contiguous run of segments on the stream session's media timeline.
-Recovery is bounded by attempts.
-Within one recovery window, the server tries each live worker for the source namespace at most once.
+The server bounds recovery by job attempts.
+Between the variant's stored segments, the server tries each live worker for the source namespace at most once.
 The server reads the live workers at each dispatch.
 When every live worker has failed, the server keeps answering `503` until an untried worker appears or the player seeks.
 A worker retries a segment upload after transient back-pressure instead of failing the job attempt.
 
 A relocation is a planned restart of the requested variant at the requested media segment, not recovery.
-The server relocates when the requested segment lies before the running job attempt's first segment, or more than the relocation gap ahead of its output.
+The server relocates for requested segments before the running job attempt's first segment or farther than the relocation gap beyond the job attempt's output.
 The relocation gap is two media segments once the decode-only early-start seek of ADR 0037 ships, and 24 s until then.
 
 [[decision-repeating-failures]]
@@ -76,15 +84,15 @@ The relocation gap is two media segments once the decode-only early-start seek o
 After an output mismatch or an invalid specification, the server starts no replacement attempt, in any transcode mode.
 After a copy's output mismatch, the server falls back to an encode, as ADR 0052 decides.
 Every other such failure ends the playback session with a typed error.
-A failed encoded lower variant beside a copy in Auto follows link:0013-stream-decision-architecture.adoc[ADR 0013].
+When an encoded lower variant beside a copy in Auto fails, the server follows link:0013-stream-decision-architecture.adoc[ADR 0013].
 
 [[decision-newest-request]]
 === Only the newest positioning request moves a variant
 
-A request positions a variant when the request starts, relocates or resumes the variant.
+The server positions a variant for a request by starting, relocating or resuming the variant.
 Only the newest positioning request, or a newer request, may relocate or resume the variant.
 The server answers `503` to an older request whose segment needs a relocation or a resume.
-Any held request may start a replacement attempt for a dead or stalled job attempt.
+The server may replace a dead or stalled job attempt for any held segment request.
 That replacement attempt never starts past the newest positioning request's segment while that segment is not stored.
 
 Explicitly deferred:

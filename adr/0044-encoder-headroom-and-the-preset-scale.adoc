@@ -8,58 +8,62 @@ Accepted
 
 link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] left the worker's capacity policy to this ADR.
 link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019] starts each variant on demand.
-A variant is one HLS variant of a stream session's quality ladder, never an HLS rendition.
 Free job slots say nothing about how fast each job runs.
 Several software encodes at once slowed the largest variant to about real time.
-The server advertises each encoded variant's `BANDWIDTH` as 1.2 × its `AVERAGE-BANDWIDTH`, so hls.js 1.7.0 switches down below about 1.35× real time.
+The server advertises each encoded variant's `BANDWIDTH` as 1.2 × its `AVERAGE-BANDWIDTH`, so hls.js switches down below about 1.35× real time.
 
 == Decision
 
 Streamarr expresses encoding load in pixel rate, width × height × frames per second, never as a resolution or a preset name.
 The headroom model states each job attempt's cost in CPU seconds per media second.
-The cost is an encode constant × the output pixel rate, plus a decode constant, hardware or software, × the source pixel rate.
+The cost is an encode constant × the output pixel rate, plus a decode constant × the source pixel rate.
+The decode constant depends on whether the job attempt decodes in hardware or in software.
 A tone-mapping constant × the source pixel rate adds to the cost when the job attempt tone-maps or reshapes Dolby Vision into PQ.
-A worker's CPU limit is the smaller of its affinity CPUs and its quota CPUs.
+A worker's CPU limit is the smaller of the CPU counts that its CPU affinity and its CPU quota allow.
 The worker reports its CPU limit, hardware and FFmpeg build when it registers.
 Each job attempt that encodes video gets an equal part of the worker's CPU limit, but never more cores than it uses alone.
 The model predicts each running variant's production speed as its part divided by its cost.
-On a GPU, the encode and decode terms count against the GPU's shared engines, and a full engine counts as a full hardware encoder backend.
-GPU memory is a hard limit, and a GPU decode never falls back to software silently.
+Each term counts against the cores or the shared GPU engine that runs its stage, and a full engine counts as a full hardware encoder backend.
+GPU memory is a hard limit.
+GPU decoding never silently switches to software.
 
 image::diagrams/0044-headroom-against-the-speed-floor.png["Three job attempts share a worker's CPU limit in equal parts; each predicted speed stays above the speed floor, and an extra variant that would fall below the floor does not start"]
 
 Every running variant must keep the speed floor.
-The speed floor is the larger of 1.35× real time and the neediest Apple player's floor at the stream session's segment length.
+At the stream session's segment length, the speed floor is the larger of 1.35× real time and the lowest production speed that meets every Apple player's deadline for a seek's first media segment.
 At 3 s segments, the speed floor is about 2.10×, the floor of Safari's native player.
 A stream session with merged-slot segments uses its 3 s slot length.
 
 The worker reports each media segment's production time with the segment's upload (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
 The server fits each worker's constants from those measurements continuously while stream sessions play.
-Every constant has a prior and stays positive, and a bounded solver from a maintained library solves the fit.
 The server keeps the last calibration for each combination of hardware, CPU limit and FFmpeg build, never by worker identifier.
 A worker that matches a kept calibration takes jobs at once.
 Any other worker first runs a benchmark of bounded duration.
 The benchmark also records the peak memory of its FFmpeg processes for the native-memory reservation of link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037].
 A ServerAdmin can see and rerun each worker's last benchmark.
 
-The model decides nothing until the worker's own live predictions validate each encode configuration.
+The model decides only once live predictions validate the encode configurations of the running variants and of the variant concerned.
 An encode configuration is one encoder and preset, one decoder on one decode backend, and one tone-mapping chain.
 A preset may share the validation of its encoder's Automatic preset.
-Until then, ADR 0019's on-demand rules apply, and Automatic keeps its fixed presets (link:0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc[ADR 0098]).
-Every decision that depends on the model keeps a margin above the speed floor: the largest overprediction among the encode configurations involved.
+Otherwise, ADR 0019's on-demand rules apply, and Automatic keeps its fixed presets (link:0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc[ADR 0098]).
+Every decision that depends on the model keeps a margin above the speed floor.
+The margin is the largest overprediction among the encode configurations involved.
 
-An extra variant is a variant that runs only because the headroom model allows it.
+An extra variant is a variant that the headroom model alone allows to run.
 The server starts extra variants only while the model predicts that every running variant on the worker, in every stream session, stays at or above the speed floor.
 Extra variants start nearest the requested variant first, the variant below before the variant above.
-ADR 0019's only-requested stop does not stop an extra variant, and a variant that the player leaves keeps running as an extra variant.
+When the player requests one video variant, the server stops the other video variants but no extra variant (ADR 0019).
+A variant that the player leaves keeps running as an extra variant.
 The server stops extra variants when headroom runs out.
 The model never runs a lower variant beside a copy in Auto as an extra variant (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050]).
 
 [[decision-headroom-decides-encodes]]
 No playback slots and no transcode limit bound the job attempts that encode video.
-A shortfall of encoder headroom never refuses playback.
+The server never refuses playback for a shortfall of encoder headroom.
+No separate rule removes variants from the advertised quality ladder.
 The requested variant always runs, and the extra variants on that worker stop.
-The worker's memory budget only guards against runaway output, and a memory refusal counts as a full worker.
+The worker's memory budget only guards against runaway output.
+A memory refusal counts as a full worker.
 A job attempt that copies the video costs no encode capacity, even when it encodes audio.
 A capacity metric reports each worker's load in pixel rate, its shortfalls and its memory refusals.
 
@@ -81,14 +85,13 @@ Explicitly deferred:
 == Consequences
 
 * A ServerAdmin sizes a worker's encoding load through its CPU limit, never through a number of jobs.
-* During a shortfall, viewers keep playing, and a quality switch waits for an on-demand start.
-* Once the model decides, an HDR source can play in SDR when only an SDR encode keeps up.
+* During a shortfall, viewers keep playing.
+A player that switches quality then waits for an on-demand start.
 
 == Rejected Alternatives
 
 * Resolution as the unit of load ignores frame rate and decode cost.
 * A fixed count of variants, slots or transcodes cannot track the host, the preset, the content or other sessions.
-* 1.35× real time alone protects hls.js but not the Apple players.
 * A calibration kept by worker identifier makes every restarted Kubernetes pod run the benchmark.
 
 == References

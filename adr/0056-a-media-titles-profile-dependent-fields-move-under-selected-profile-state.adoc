@@ -7,85 +7,100 @@ Proposed
 == Context
 
 A media title is a movie, series, season or episode.
-In the GraphQL schema, `Movie`, `Episode`, `Season` and `Series` carried each value that depends on the selected Profile as a flat field beside the title's own facts.
+In the GraphQL schema, `Movie`, `Episode`, `Season` and `Series` had flat fields for each value that depends on the selected Profile.
+These fields appeared beside the title's own facts.
 Those flat fields were `watchStatus`, `watchProgress`, `lastWatchedAt` and `languagePreference`.
-Each flat field read the selected Profile from the access token and failed with `PROFILE_REQUIRED` when the token named no selected Profile.
-The flat `watchStatus` and `languagePreference` fields were non-null, so a failure of either field nulled the whole media title.
+Each flat field used the access token's selected Profile.
+The field failed with `PROFILE_REQUIRED` when the token named no selected Profile.
+The flat `watchStatus` and `languagePreference` fields were non-null.
+If either field failed, the whole media title became null.
 
-https://github.com/streamarr/streamarr-server/pull/758[streamarr/streamarr-server#758] lists each active stream for a ServerAdmin with the media title that the stream plays.
+https://github.com/streamarr/streamarr-server/pull/758[streamarr/streamarr-server#758] shows a ServerAdmin each active stream and the media title that plays in that stream.
 That list exposed two problems.
-A name such as `watchStatus` does not say whose value the field holds, so a reader can take the ServerAdmin's own value for the value of the Profile that watches the stream.
-A ServerAdmin session often has no selected Profile, so a selection of `watchStatus` lost the title, runtime and artwork, which need no Profile.
+A name such as `watchStatus` does not say whose value the field holds.
+A reader can mistake the ServerAdmin's own value for the value of the Profile used for the stream.
+A ServerAdmin session often has no selected Profile.
+Without a selected Profile, a client that selected `watchStatus` lost the title, runtime and artwork.
+Those fields need no Profile.
 
-The domain already treats these values as facts about a pair.
+The domain already treats watch state and language overrides as facts about pairs.
 Watch state belongs to the Profile and the catalog entry (link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039]).
 A language override belongs to the Profile and the media title (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
 
 == Decision
 
 `Movie`, `Episode`, `Season` and `Series` each have one nullable field, `selectedProfileState`.
-Every value of a media title that depends on the selected Profile sits under `selectedProfileState`.
+Every media title value that depends on the selected Profile appears under `selectedProfileState`.
 A later Profile-dependent value, such as watchlist membership, also goes under `selectedProfileState`.
 
 image::diagrams/0056-selected-profile-state.png[A media title's own fields resolve for every caller, while selectedProfileState takes its Profile from the access token and is null without one]
 
 The four media title types share one `SelectedProfileState` type.
 `SelectedProfileState` holds the selected Profile, the Profile's watch state of the media title, and the language preferences that apply to the media title.
-The selected Profile under `SelectedProfileState` shows a reader whose state each value holds.
+The selected Profile under `SelectedProfileState` identifies whose state the values describe.
 That Profile is the same object that `Me.selectedProfile` returns.
 The watch state is one shared `WatchState` type that holds the watched status, the resume position and last watched.
-A season gains a last watched value, the latest among its episodes, so `WatchState` has the same fields on all four media title types.
+A season's new last watched value is the latest among the season's episodes.
+`WatchState` therefore has the same fields on all four media title types.
 
 `selectedProfileState` returns null without an error when the request has no selected Profile.
 The media title's own fields still resolve.
 No field under `selectedProfileState` fails with `PROFILE_REQUIRED`.
-`selectedProfileState` also returns null when a non-null field under it fails.
+`selectedProfileState` also returns null when a non-null field under `selectedProfileState` fails.
 The response then carries an error whose path runs through `selectedProfileState`.
 A client tells the two cases apart by that error.
 A null without an error means the request has no selected Profile.
-A null with an error means a failure, so the client keeps its cached state and recovers as link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042] requires.
+A null with an error means a field failed.
+The client then keeps its cached state and recovers as link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042] requires.
 
 `selectedProfileState` always describes the session's selected Profile, the Profile that the signed access token names.
-`selectedProfileState` takes no Profile argument, and no field returns another Profile's state.
-Under an active stream, `selectedProfileState` describes the caller's selected Profile, not the Profile that watches the stream.
-ServerAdmin authority never widens `selectedProfileState`.
+`selectedProfileState` takes no Profile argument.
+No field returns another Profile's state.
+Under an active stream, `selectedProfileState` describes the caller's selected Profile, not the Profile used for the stream.
+ServerAdmin authority never grants access to another Profile's state through `selectedProfileState`.
 
 The decision does not change who may reach a media title.
-The entry points that return media titles keep their `PROFILE_REQUIRED` gate.
-A Profile's Content Ceiling decides what that Profile may see (link:0024-identity-authority-by-relationship.adoc[ADR 0024]), so those entry points still need a selected Profile.
+Entry points that return media titles still fail with `PROFILE_REQUIRED` without a selected Profile.
+A Profile's Content Ceiling limits what that Profile may see (link:0024-identity-authority-by-relationship.adoc[ADR 0024]).
+Those entry points therefore still need a selected Profile.
 Today a media title appears without a selected Profile only under an active stream.
 
 Explicitly deferred:
 
-* A way to reach a media title without a selected Profile, other than an active stream.
-  The entry points keep their gates until a separate decision opens one.
-* A field that returns another Profile's state, such as a ProfileManager's view of a Kid Profile's progress.
-  That field needs its own authorization and its own name.
-* One state type per media title type, for a future value that applies to only some media titles.
-* A move of `Me.languagePreferences`.
-  Those preferences belong to the Profile, not to a media title, so they stay on `Me`.
+* Allow callers to reach a media title without a selected Profile, other than through an active stream.
+  Entry points still require a selected Profile until a separate decision allows an exception.
+* Return another Profile's state through a field, such as a ProfileManager's view of a Kid Profile's progress.
+  Authorize access to that field separately.
+  Give the field a distinct name.
+* Define one state type per media title type for a future value that applies to only some media titles.
+* Move `Me.languagePreferences`.
+  Those preferences belong to the Profile, not to a media title.
+  The preferences therefore stay on `Me`.
 
 == Consequences
 
 * A ServerAdmin without a selected Profile reads an active stream's media title without an error.
   `selectedProfileState` is null in that response.
-* A field name now states that its value belongs to the selected Profile.
+* A field name now states that the field's value belongs to the selected Profile.
 * The change breaks every client query that selected the removed fields.
-  Streamarr has no production instances, so the server and the web and Apple clients move to the new contract in one release.
+  Streamarr has no production instances.
+  The server and the web and Apple clients therefore move to the new contract in one release.
 * Client fragments that select watch state or a language preference move one or two levels deeper.
   One fragment on `WatchState` serves all four media title types.
 * `SelectedProfileState` and `WatchState` have no id.
-  Each client caches them under their media title, merges an incoming value field by field, and discards them when the selected Profile changes.
+  Each client caches both states under the corresponding media title.
+  The client merges incoming values field by field.
+  The client discards both states when the selected Profile changes.
 * Filters, sorts, subscriptions and mutations keep their shapes.
   A client selects the Profile-dependent values of each returned media title through `selectedProfileState`.
 
 == Rejected Alternatives
 
-* Flat fields that each fail with `PROFILE_REQUIRED` — a failed non-null field nulls the whole media title, and no name says whose value the field returns.
-* A `profile` field on the media title — "profile" alone is an avoided word, and `movie.profile` reads as the movie's own Profile.
-* A viewer-prefixed field for each value, such as `viewerWatchStatus` — every new value needs another field, and no single field can be null without a selected Profile.
-* A root query by Profile id — a screen would join a second query, and payloads would no longer carry the state on the media title they return.
-* One state type per media title type — the four types would hold the same fields, and each client would keep four copies of one fragment.
+* Flat fields that each fail with `PROFILE_REQUIRED` — if a non-null field fails, the whole media title becomes null. No field name identifies whose value the field returns.
+* A `profile` field on the media title — we avoid "profile" alone. `movie.profile` reads as the movie's own Profile.
+* A viewer-prefixed field for each value, such as `viewerWatchStatus` — every new value needs another field. No single field can be null without a selected Profile.
+* A root query by Profile id — the client would combine results from two queries for one screen. Payloads would no longer include state under the media title.
+* One state type per media title type — the four types would hold the same fields. Each client would keep four copies of one fragment.
 
 == References
 

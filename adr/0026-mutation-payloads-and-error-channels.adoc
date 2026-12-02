@@ -11,7 +11,7 @@ The first-party clients generate their types from the server schema.
 The GraphQL specification defines request and execution errors but says nothing about how to report a business rejection.
 
 Clients cannot select or type top-level `errors` because those errors sit outside the schema.
-An error at a Non-Null root field makes the whole `data` object null, including sibling fields.
+An error at a Non-Null root field makes `data` null and discards sibling fields.
 A bare `Boolean` result gives the normalized cache no node to merge, so the client refetches after every write.
 
 Services stay protocol-independent, as link:0005-tdd-and-behavior-testing.adoc[ADR 0005] and link:0014-protocol-agnostic-pagination.adoc[ADR 0014] require.
@@ -21,7 +21,7 @@ An error must never reveal that a resource exists to a caller who cannot see the
 
 Every mutation returns a nullable payload.
 The payload holds one result and a list of expected errors typed as a per-mutation union.
-Top-level `errors` carry request gates and failure.
+Top-level `errors` report failures and requests stopped at a gate.
 
 image::diagrams/0026-response-channels.png[A mutation outcome goes either to top-level errors or into the payload's userErrors]
 
@@ -31,9 +31,10 @@ image::diagrams/0026-response-channels.png[A mutation outcome goes either to top
   A mutation that needs no data takes no argument.
 * Every mutation returns a nullable mutation-specific payload, so an error in one mutation field leaves sibling fields intact.
 * Mutation names are verb-first domain actions.
-  Actions with different validation or authorization get distinct mutations, never one update mutation with a choice argument.
+  Actions validated or authorized differently need distinct mutations.
+  Such actions never share one update mutation with a choice argument.
 * An explicit administrative override, as link:0024-identity-authority-by-relationship.adoc[ADR 0024] defines one, uses the `administrativelyVerbNoun` form.
-* A payload has one result position, the affected node or a deletion receipt, plus `userErrors`.
+* A payload holds `userErrors` and one result: the affected node or a deletion receipt.
   No mutation returns a bare `Boolean`, a bare `ID` or a domain type at the root.
 * A payload, an error and a log never echo a secret input.
 
@@ -43,27 +44,28 @@ image::diagrams/0026-response-channels.png[A mutation outcome goes either to top
   The union states which rejections the mutation can produce.
 * Union members are shared error types that implement `MutationError`.
   A member tied to an input field also implements `InputMutationError`, which names the field.
-* The error type holds corrective data in typed fields, never JSON or an `extensions` entry.
-  The server authorizes corrective data and direct reads by the same rules.
+* Typed error fields hold corrective data, and JSON or an `extensions` entry never does.
+  Corrective data passes the same authorization as a direct read.
 * A rejected mutation leaves the requested change unapplied and returns a null result.
-  A result comes with an empty `userErrors` list.
+  A successful mutation returns an empty `userErrors` list.
 * `message` is a sentence clients can safely display.
   `__typename` is the machine-readable code.
 
 === The channel rule
 
-* Top-level `errors` carry request errors, authentication and Selected Profile gates, and denials on a whole surface.
-  Top-level `errors` report when authorization cannot be evaluated, rate limits apply or infrastructure fails.
+* Top-level `errors` report request errors, failed authentication or Selected Profile checks, and actions denied on a whole surface.
+  Top-level `errors` report when authorization cannot be evaluated, a rate limit rejects the request or infrastructure fails.
 * Payload `userErrors` report invalid input, a missing target, missing fresh reauthentication, domain conflicts and an action denied on one resource.
 * When the server denies an action on a resource the caller cannot otherwise see, the payload uses the not-found member.
   A `...DeniedError` member exists only for a resource the caller can already query.
 * Every top-level error raised while fetching data carries the DGS `errorType`, a Streamarr `code`, a `requestId` and a sanitized message.
-  The error's `extensions` hold only `errorType`, `code` and `requestId`, plus `retryAfterSeconds` for a rate limit.
+  Error `extensions` contain only `errorType`, `code` and `requestId`.
+  Rate-limit errors add `retryAfterSeconds`.
 
 === Services and resolvers
 
 * A service returns each expected outcome as a protocol-independent sealed value.
-  A service throws only for failure and request gates.
+  A service throws only for what top-level `errors` report.
 * A service determines the outcome before applying the requested change.
   If a service detects a rejection only after writing the change, the transaction rolls back before the service returns the rejection.
 * Each resolver maps the outcome with an exhaustive switch, so the compiler proves that every rejection has a schema error type.
@@ -83,7 +85,7 @@ image::diagrams/0026-response-channels.png[A mutation outcome goes either to top
 * Clients treat an unknown union member as a generic rejection.
   Clients tolerate an unknown enum value.
 * Clients send one root mutation field per operation.
-* Release clients that support a new union member before the server returns that member.
+* Clients that know a new union member ship before the server returns that member.
 
 Explicitly deferred:
 
@@ -97,14 +99,14 @@ Explicitly deferred:
 == Consequences
 
 * The schema gains one input, one payload and one union per mutation.
-  Shared error types keep the type count linear in distinct rejections.
+  Shared error types make the type count grow linearly with distinct rejections.
 * Clients unwrap the optional payload once per mutation.
 * The normalized cache merges the returned node.
   Clients need not refetch when `markWatched` returns the title with the new watch state.
   Clients still update list membership in the cache.
   A deletion receipt supplies the key to evict the node.
 * A new union member breaks a deployed client whose generated types predate the member.
-  Release clients first.
+  Clients ship first.
 * Services and their tests work with outcome values instead of expected exceptions.
 * While Streamarr has no production instances, replace a field in place and update the clients in the same change.
   Once supported-client requirements exist, introduce an incompatible change as an additive `*V2` field.
@@ -112,9 +114,9 @@ Explicitly deferred:
 
 == Rejected Alternatives
 
-* Expected outcomes as top-level errors — untyped errors make sibling fields fail.
+* Expected outcomes as top-level errors — untyped and fatal to sibling fields.
 * Whole-result unions — a form cannot report three invalid fields together.
-* One generic error type with a code enum — the type lacks corrective fields and a per-mutation list.
+* One generic error type with a code enum — no corrective fields and no per-mutation error list.
 * An error-interface list without a union — clients cannot discover which errors a mutation returns.
 * Non-null payloads — one error makes the whole `data` object null.
 * `userErrors` outside the payload — the errors lack types or cannot be attributed to one mutation.

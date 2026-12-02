@@ -6,12 +6,14 @@ Accepted
 
 == Context
 
-When link:0013-stream-decision-architecture.adoc[ADR 0013]'s video decision does not copy the video, the server encodes and chooses the output's codec family.
+Under link:0013-stream-decision-architecture.adoc[ADR 0013]'s video decision, the server encodes video that the server does not copy.
+The server chooses the encoded output's codec family.
 
 Streamarr encodes H.264, HEVC and AV1.
 Every client plays H.264.
 HEVC and AV1 need less bandwidth than H.264 for the same picture quality.
-The Apple TV app declares H.264 on every model, and HEVC and AV1 only on a model that decodes them in hardware.
+The Apple TV app declares H.264 on every model.
+The app declares HEVC and AV1 only on a model that decodes those codec families in hardware.
 
 One worker can encode AV1 in hardware while another worker has only CPUs.
 A hardware encoder keeps up with the player.
@@ -27,8 +29,9 @@ image::diagrams/0009-codec-preference.png[The client's declared codec families a
 === The first declared codec family in the codec preference wins
 
 When the server encodes, the server uses the first codec family in the codec preference that the client declares.
-The server reads the declared codec families from the client's capability declaration (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049]), never from codec-name strings.
-The codec family never chooses the container: every variant is fMP4 (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+The server reads the declared codec families from the client's capability declaration (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049]).
+The server never reads the declared codec families from codec-name strings.
+Every variant uses the fMP4 container regardless of the codec family (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
 
 The codec preference never changes an explicit quality, HDR or Original choice (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
 Auto format recovery orders its format attempts separately (https://github.com/streamarr/streamarr-server/issues/401[streamarr/streamarr-server#401]).
@@ -38,27 +41,29 @@ Auto format recovery orders its format attempts separately (https://github.com/s
 
 The codec preference ranks codec families in three groups:
 
-. First, the codec families that a connected worker encodes in hardware: AV1, then HEVC.
-. Next, H.264.
-. Last, AV1 and then HEVC, in software.
+. Codec families that a connected worker encodes in hardware come first.
+AV1 comes before HEVC.
+. H.264 comes next.
+. Software AV1 and then software HEVC come last.
 
 A codec family joins the first group when a connected worker that can take the encode has a worker-verified hardware encoder for the family.
-A codec family leaves the first group when the playback session keeps the family off hardware encoders after a hardware encoder failure (ADR 0013).
+When the server excludes a codec family's hardware encoders after a hardware encoder fails, the family leaves the first group for the playback session (ADR 0013).
 
 The codec preference only breaks ties inside ADR 0013's encode order.
 That order ranks the frame rate, then whether the encode keeps up, then the range, the bit depth and the hardware group.
 A software AV1 or HEVC encode at a higher frame rate therefore comes before H.264.
-When both encodes keep up, or both fall behind, a software AV1 or HEVC encode that keeps a PQ or HLG range also comes before H.264.
-So does a 10-bit SDR encode in software, but it comes after an SDR encode of a codec family in the first group.
+A software AV1 or HEVC encode that keeps a PQ or HLG range also comes before H.264 when both encodes keep up with the player or both fall behind the player.
+Under the same speed conditions, a software 10-bit SDR encode also comes before H.264.
+The 10-bit SDR encode follows an SDR encode of a codec family in the first group.
 
 In Auto, the encoded lower variants beside a copy use the copy's codec family instead (ADR 0013).
 
-*Why:* the order ranks codec families by compression among the families that a worker encodes fast enough to keep up with the player.
+*Why:* among codec families that a worker encodes fast enough for the player, the server prefers codec families that compress video better.
 
 === Worker-verified encoders filter every codec family
 
-The server filters the codec preference by the worker-verified encoders of connected workers, hardware and software alike.
-When no worker has verified an encoder for the first declared codec family, the server tries the next one.
+The server filters the codec preference by the worker-verified hardware and software encoders of connected workers.
+When no worker has verified an encoder for the first declared codec family, the server tries the next declared codec family.
 A hardware encoder backend counts only after the backend passes the checks that ADR 0037 sets.
 
 === A variant goes to a worker with the hardware encoder first
@@ -67,7 +72,7 @@ When a connected worker encodes the chosen codec family in hardware, the server 
 The server sends the job attempt to a software encoder of the family in two cases only:
 
 * No worker whose hardware encoder lists everything that the output needs can take the variant.
-link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] decides whether a worker can take a variant.
+The server uses link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044]'s rules to decide whether a worker can take a variant.
 * Earlier in the playback session, a hardware encoder of the family failed or refused the encode of the variant that the player requests (ADR 0013).
 
 The rule covers every variant of a stream session and every later job attempt of a variant.
@@ -77,17 +82,19 @@ A later job attempt stays on the encoder backend that produced the variant's ini
 
 === Explicitly deferred
 
-* The VAAPI, QSV, AMF and RKMPP encoders wait until hardware exists to verify them (https://github.com/streamarr/streamarr-transcode-worker/issues/14[streamarr/streamarr-transcode-worker#14]).
+* Streamarr defers the VAAPI, QSV, AMF and RKMPP encoders until hardware exists to verify those encoders (https://github.com/streamarr/streamarr-transcode-worker/issues/14[streamarr/streamarr-transcode-worker#14]).
 
 == Consequences
 
 * When the server encodes for an Apple TV that declares HEVC but not AV1, the app receives HEVC when a connected worker encodes HEVC in hardware.
 Otherwise the app receives H.264, unless ADR 0013's encode order puts a software HEVC encode first.
-* A client that declares AV1 and H.264 receives H.264 when no connected worker encodes AV1 in hardware, unless ADR 0013's encode order puts a software AV1 encode first.
-Those streams cost more bandwidth than AV1 streams.
-* Adding a hardware AV1 encoder to one worker moves such clients to AV1, and their variants go to that worker first.
+* A client that declares AV1 and H.264 receives H.264 when no connected worker encodes AV1 in hardware.
+The client receives software AV1 instead if ADR 0013's encode order puts a software AV1 encode first.
+The H.264 streams cost more bandwidth than AV1 streams.
+* When one worker gains a hardware AV1 encoder, clients that declare AV1 and H.264 receive AV1.
+The server sends those clients' variants to that worker first.
 When that worker cannot take another variant, further AV1 variants run in software and may not keep up with a 4K source.
-* A software AV1 or HEVC encode still serves a client that H.264 cannot serve, at a higher CPU cost.
+* Software AV1 or HEVC encodes still serve clients that H.264 cannot serve, but use more CPU.
 
 == Rejected Alternatives
 

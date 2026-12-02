@@ -471,6 +471,12 @@ Taking over a request that waits to retry runs the request again at once.
 The operation also sets the operation's id on the request's results of the current generation that no retry will replace.
 _Avoid_: claim, adopt, reassign
 
+**Primary artwork**:
+The posters and backdrops of movies and series, and the season and episode artwork that a title requires.
+A scan or a refresh waits for its primary artwork.
+Person and company artwork is background artwork, which no operation waits for (ADR 0027).
+_Avoid_: main images, required artwork
+
 **Scheduled task**:
 A persisted db-scheduler task instance, as distinct from its registered task definition: the one that runs each library operation, or a step that must survive a restart, such as a probe.
 Use the term only at the scheduling boundary.

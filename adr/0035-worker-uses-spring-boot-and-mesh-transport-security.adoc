@@ -7,15 +7,18 @@ Accepted
 == Context
 
 link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] lets transcode workers dial out to the server over gRPC.
-link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] moves the worker into its own repository and image.
-Both ADRs first secured distributed worker sessions with application-managed mutual TLS.
+link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] specifies a separate repository and image for the worker.
+Both ADRs originally required application-managed mutual TLS to secure distributed worker sessions.
 Application TLS made the server and the worker load certificates and private keys.
-The server had to map each certificate to a worker id and run a second listener for local workers.
+The server had to map each certificate to a worker id.
+The server also had to run a second listener for local workers.
 
 A colocated worker shares the server's network namespace, so its traffic never leaves that namespace.
-Distributed Kubernetes installations can delegate certificate issuance, rotation and workload authentication to a service mesh.
-This ADR removes the application code for those duties and keeps the worker protocol unchanged.
-This ADR replaces ADR 0018's application mutual TLS, certificate-bound worker UUIDs, mesh bypass and rejection of a required mesh.
+Distributed Kubernetes installations can use a service mesh to issue and rotate certificates and authenticate workloads.
+This ADR removes the application code for those duties.
+The worker protocol stays unchanged.
+This ADR replaces ADR 0018's application mutual TLS and certificate-bound worker UUIDs.
+This ADR also replaces ADR 0018's rules to bypass the mesh and never require a mesh.
 This ADR also replaces ADR 0033's application certificates, second listener and fixed loopback bind.
 link:0077-the-worker-runs-as-a-spring-boot-application-and-actuator-probes-report-its-health.adoc[ADR 0077] records the worker's runtime and health probes.
 
@@ -25,7 +28,9 @@ The server serves every worker call, such as the worker session and segment uplo
 The listener binds to loopback by default.
 The deployment configures the listener's address and port.
 The worker uses the same plaintext gRPC client in every topology.
-Streamarr has no application TLS, no certificate or private-key loading, no trust bundle, no certificate-to-worker mapping and no transport-mode flag.
+Streamarr has no application TLS, trust bundle or transport-mode flag.
+Streamarr does not load certificates or private keys.
+Streamarr does not map certificates to workers.
 
 image::diagrams/0035-worker-trust-boundary.png[Two topologies: a colocated worker dials the server over loopback inside one network namespace, and a distributed worker reaches the server through mesh sidecars under strict mutual TLS that admit only the worker ServiceAccount]
 
@@ -34,34 +39,38 @@ image::diagrams/0035-worker-trust-boundary.png[Two topologies: a colocated worke
 A colocated worker shares the server's network namespace.
 The colocated worker dials the server on loopback without credentials.
 The deployment does not publish the worker-session port.
-Any caller that can reach loopback inside that namespace is trusted as a worker.
+The server trusts a caller as a worker if the caller can reach loopback inside the server's network namespace.
 
 === Distributed workers
 
-A non-loopback bind is an explicit deployment choice.
-That choice requires a service mesh that protects the worker-session port.
-The application cannot tell from its listen address whether a mesh is present, so the deployment owns that guarantee.
+The listener binds to a non-loopback address only if the deployment explicitly chooses that address.
+The deployment must then use a service mesh that protects the worker-session port.
+The application cannot tell from its listen address whether a mesh is present.
+The deployment must ensure that a mesh is present.
 
-A distributed Kubernetes deployment delegates encryption, certificate issuance, rotation and workload authentication to the mesh.
+A distributed Kubernetes deployment uses the mesh to encrypt traffic, issue and rotate certificates, and authenticate workloads.
 The supported example uses Istio.
 The mesh intercepts every connection to the worker-session port, including connections sent directly to the server Pod's address.
 The mesh requires strict mutual TLS on that port.
 An authorization policy admits only the worker ServiceAccount to that port.
 Installing a mesh alone is not enough.
 Automatic mutual TLS neither requires peers to use mutual TLS nor limits which authenticated workloads connect.
-The worker-port policy leaves the server's API access and orchestrator probes as the deployment configures them.
+The worker-port policy does not change how the deployment configures the server's API access or orchestrator probes.
 
-Streamarr reads no forwarded client-certificate header and issues no worker token to recover a per-worker identity.
+Streamarr reads no forwarded client-certificate header.
+Streamarr issues no worker token to recover a per-worker identity.
 
 === Worker identity
 
 An authorized worker ServiceAccount makes a workload a member of the worker trust boundary.
 The worker UUID identifies one worker instance inside that boundary.
-The worker UUID is a claim, not a credential: nothing binds the UUID cryptographically to a Pod.
+The worker UUID is a claim, not a credential.
+Nothing binds the UUID cryptographically to a Pod.
 Authorized workers share trust.
-A worker that presents another worker's UUID can replace that worker's connection and abandon its jobs.
+A worker that presents another worker's UUID can replace the other worker's connection.
+The worker that presents the UUID can also abandon the other worker's jobs.
 The deployment therefore grants the worker ServiceAccount only to workloads that the deployment trusts with that authority.
-The server still fences stale and replaced connections by worker UUID, boot id and connection ownership, as ADR 0018 requires.
+The server still uses worker UUID, boot id and connection ownership to reject actions from stale and replaced connections, as ADR 0018 requires.
 
 Explicitly deferred:
 
@@ -71,19 +80,21 @@ Explicitly deferred:
 
 == Consequences
 
-* The server and the worker carry no certificate handling and only one transport path.
+* The server and the worker handle no certificates and use only one transport path.
 * A colocated Compose installation needs no mesh and no certificates.
-* A distributed Kubernetes installation needs an enforced mesh policy, and its administrators maintain that policy.
-* Access to the worker-session port grants worker authority.
+* A distributed Kubernetes installation needs an enforced mesh policy.
+  The installation's administrators maintain that policy.
+* Any caller that can reach the worker-session port has worker authority.
   A misconfigured interception or authorization policy exposes that authority beyond the intended workloads.
 * Any authorized worker can take over another authorized worker's connection.
-  Per-worker cryptographic identity would close that gap, and this ADR defers it.
+  Per-worker cryptographic identity would prevent workers from taking over other workers' connections.
+  This ADR defers per-worker cryptographic identity.
 
 == Rejected Alternatives
 
-* Keep application TLS beside a mesh mode — keeps the certificate and transport branches that this decision removes.
-* Require a mesh for colocated Compose — adds infrastructure where worker traffic never leaves one network namespace.
-* Trust forwarded client-certificate headers or add worker tokens — recreates an application identity path when the deployment already controls admission to the worker-session port.
+* Keep application TLS beside a mesh mode — Streamarr would keep the certificate and transport branches that this decision removes.
+* Require a mesh for colocated Compose — the deployment would need more infrastructure where worker traffic never leaves one network namespace.
+* Trust forwarded client-certificate headers or add worker tokens — Streamarr would recreate an application identity path when the deployment already controls which callers reach the worker-session port.
 
 == References
 

@@ -65,7 +65,7 @@ None at present.
 - [ADR 0034: Release Please Owns Maven Release Versions](adr/0034-release-please-owns-maven-release-versions.adoc)
 - [ADR 0035: The Worker Uses Spring Boot and Delegates Distributed Transport Security to the Mesh](adr/0035-worker-uses-spring-boot-and-mesh-transport-security.adoc)
 - [ADR 0036: Video Contracts Share One Vocabulary and Preserve Dynamic-Range Facts](adr/0036-video-contracts-share-vocabulary-and-dynamic-range-facts.adoc)
-- [ADR 0037: The Worker Delivers Fragmented MP4 Segments From FFmpeg's Standard Output, and HLS Media Segments Are fMP4 Only](adr/0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc)
+- [ADR 0037: The Worker Cuts Media Segments From FFmpeg's Fragmented MP4 on Standard Output, and HLS Media Segments Are fMP4 Only](adr/0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc)
 - [ADR 0038: Streamarr Removes Media Only When a Finished Scan Confirms Every File Is Missing](adr/0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc)
 - [ADR 0039: Durable Catalog Entries Hold Metadata Edits and User Data; Library Items Hold What Scans Produce](adr/0039-catalog-entries-hold-metadata-edits-and-user-data.adoc)
 - [ADR 0040: Media Read Resolvers Return DTOs Mapped by MapStruct](adr/0040-media-read-resolvers-return-dtos-mapped-by-mapstruct.adoc)
@@ -104,6 +104,9 @@ None at present.
 - [ADR 0088: Each Playback Session Keeps Typed Decision Reasons That Viewers and ServerAdmins See, and a Viewer Can Share a Playback Report](adr/0088-playback-sessions-keep-typed-decision-reasons-and-viewers-share-playback-reports.adoc)
 - [ADR 0089: Variants Start on Demand, and the Variant a Player Leaves Runs Until the Switch Delivers](adr/0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc)
 - [ADR 0090: An Idle Stream Session Keeps Its Segments for a ServerAdmin-Set Retention, and a Short Segment Disk Ends the Longest-Idle Stream Sessions First](adr/0090-an-idle-stream-session-keeps-its-segments-for-a-set-retention-and-a-short-disk-ends-the-longest-idle-first.adoc)
+- [ADR 0093: Every Variant of a Stream Session Shares One Segment List on One Media Timeline](adr/0093-every-variant-of-a-stream-session-shares-one-segment-list-on-one-media-timeline.adoc)
+- [ADR 0094: A Stream Session Ends at Its Media End, and Encodes Hold the Picture and Pad the Audio Up to It](adr/0094-a-stream-session-ends-at-its-media-end-and-encodes-hold-the-picture-and-pad-the-audio-up-to-it.adoc)
+- [ADR 0095: An Encoded Attempt From a Later Segment Decodes From a Checked Source Keyframe](adr/0095-an-encoded-attempt-from-a-later-segment-decodes-from-a-checked-source-keyframe.adoc)
 
 ## Domain language
 

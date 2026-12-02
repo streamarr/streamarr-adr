@@ -9,7 +9,8 @@ Proposed
 Some things wait for a person, such as a share invitation or a ProfileManager invitation (link:0024-identity-authority-by-relationship.adoc[ADR 0024]).
 Other things need no decision, such as an ended share or a finished scan.
 Today a person learns of these things only on the page that lists them.
-A GraphQL subscription (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]) stores nothing, so a person who is not looking misses what happened.
+A GraphQL subscription (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]) stores nothing.
+A person who is not looking misses what happened.
 
 The people connected to a subject change over time.
 A HouseholdAdmin can be demoted, and a ProfileManager can lose management.
@@ -20,13 +21,15 @@ Some events repeat, such as a daily scan (link:0027-library-operations-are-durab
 
 == Decision
 
-A Notification is a stored record of what one recipient Account was told about one subject.
-Each recipient gets its own copy, with its own read state, when the event happens.
+A Notification stores what the server sends one recipient Account about one subject.
+Each recipient gets a separate copy and read state when the event occurs.
 A Notification is a snapshot, not a view of its subject.
 The server never works out a Notification's content again from the subject.
-A Notification is not the source of truth for anything that waits, not an audit record and not a subscription event.
+A Notification is neither a pending subject's source of truth nor an audit record nor a subscription event.
 Each Notification has one kind, which says what happened.
-Each kind has one fixed form: a request waits for a decision on its subject, and news needs no decision.
+Each kind has one fixed form, request or news.
+A request requires someone to decide on the subject.
+News recipients need not decide.
 
 image::diagrams/0063-notification-flow.png[A publishing domain tells, resolves or dismisses inside its own transaction; the notification module stores request and news rows and pushes them after commit]
 
@@ -37,19 +40,20 @@ That domain works out the recipients inside the transaction that changes the sub
 That domain hands the notification module the recipients and a snapshot inside the same transaction.
 The snapshot holds only what the recipient may read of the subject when the event happens.
 When the event ends that access, the snapshot holds what the recipient could read until the event.
-The notification module never reads relationships and makes no authorization decision for each Notification.
+The notification module never reads relationships or authorizes individual Notifications.
 
-The acting Account is never told of its own action.
+The acting Account never receives a Notification about the action.
 A disabled Account still receives copies.
 An Account with two relationships to one subject gets one copy.
-An Account that gains a role later gets no Notification for what was already waiting, and that gap is accepted.
+An Account that gains a role gets no Notification for already pending subjects.
+We accept the gap.
 
 === Requests and news
 
 A request stores its own state: waiting, decided, withdrawn or expired.
 Only the subject's events write that state, for every recipient at once.
 A waiting request reads as expired once its subject's stored expiry passes.
-The module compares the instant of the subject's change with the stored expiry, never the moment the module handles the resolution.
+The module compares when the subject changed with the stored expiry, never when the module handles the event.
 A resolved request counts as read.
 
 A recipient has at most one unread news Notification per kind and subject.
@@ -61,57 +65,61 @@ Requests never update in place.
 
 A domain asks for a dismissal with an event that selects Notifications by ids or by subjects.
 The module deletes the selected Notifications inside that event's transaction.
-Losing a relationship dismisses only the waiting requests that reached the Account through that relationship.
-Deleting a subject, such as a share, a Profile, a Household or a library, dismisses every Notification about that subject.
-Deleting a recipient Account deletes that Account's Notifications.
+When an Account loses a relationship, the module dismisses only waiting requests received through that relationship.
+When a domain deletes a subject, such as a share, Profile, Household or library, the module dismisses every Notification about that subject.
+The module deletes every Notification for a deleted recipient Account.
 
-Retention deletes read news and resolved requests older than a server-wide period that a ServerAdmin can change.
+The module deletes read news and resolved requests older than a server-wide period.
+A ServerAdmin can change the period.
 Unread news and waiting requests stay.
 
 === What a Notification keeps
 
-A Notification keeps its subject's id, never the subject.
+A Notification keeps its subject's id but never keeps the subject.
 A sharing or Profile management Notification keeps one name, the Profile's name at the Notification's latest event.
 A sharing or Profile management Notification keeps no other name.
 No Notification keeps a picture or a secret.
-ADR 0024 records the kept Profile name as the one exception to its share-visibility limit.
+ADR 0024 exempts only the stored Profile name from the share-visibility limit.
 
 === Who reads Notifications, and how
 
 Only Account sessions that are not device-bound may read, mark or subscribe, with or without a selected Profile.
-Each session reads only its own Account's Notifications, and no ServerAdmin query reads another Account's.
+Each session reads only its own Account's Notifications.
+No ServerAdmin query reads another Account's Notifications.
 
 The GraphQL contract has a Notification interface, a request interface, and one concrete type per kind.
-A concrete type carries the subject's id, never the subject.
+A concrete type carries the subject's id but never carries the subject.
 The server sends an English line and no URL.
-Clients that know a new kind are released before the server sends that kind.
-The list uses the shared pagination of link:0014-protocol-agnostic-pagination.adoc[ADR 0014], ordered by latest event, newest first.
-A client marks read only the ids that its page showed.
-After commit, the `notificationsChanged` subscription pushes each change except deletions by retention and deletions with the recipient Account.
+Clients that support a new kind are released before the server sends that kind.
+The list uses link:0014-protocol-agnostic-pagination.adoc[ADR 0014]'s shared pagination.
+The list orders Notifications by latest event, newest first.
+A client marks Notifications read only for ids the page showed.
+After commit, the `notificationsChanged` subscription pushes each change except when Notifications are deleted by retention or with the recipient Account.
 
 The first build sends three sharing kinds.
-Profile management adds three kinds, and two library kinds wait for a later decision.
+Profile management adds three kinds.
+We will decide on two library kinds later.
 
 Explicitly deferred:
 
-* Email, as a second channel for the same Notifications.
-* The TV apps and a Profile as a recipient, which need a separate decision.
+* Send the same Notifications through email as a second channel.
+* Decide separately whether to support TV apps and a Profile as a recipient.
 
 == Consequences
 
 * A person learns of a share invitation, its answer or the end of a share without opening the sharing pages.
-* Each publishing domain owns who is told, how its requests resolve and when its Notifications are dismissed.
-  A missed resolution leaves a request waiting only until its stored expiry.
-* Listing, counting, marking and pushing read only the caller's own rows.
+* Each publishing domain decides who receives Notifications, how its requests resolve and when to dismiss its Notifications.
+  A request that fails to resolve reads as waiting only until the stored expiry.
+* The module reads only the caller's own rows to list, count, mark or push Notifications.
 * A renamed Profile keeps its old name in older Notifications.
 
 == Rejected Alternatives
 
 * Authorize each Notification at read time — the module would state each domain's read rule again.
-* Address a group, such as a Household's HouseholdAdmins — a later member would inherit what others were told.
+* Address a group, such as a Household's HouseholdAdmins — a later member would receive earlier members' Notifications.
 * Read a request's state from its subject — the module would read another module's tables.
-* A notification service behind a message broker — events inside the publisher's transaction decouple enough on one server.
-* Keep dismissed Notifications in a third state — every read would have to leave them out.
+* Use a notification service behind a message broker — events inside the publisher's transaction sufficiently decouple domains on one server.
+* Keep dismissed Notifications in a third state — every read would have to exclude dismissed Notifications.
 
 == References
 

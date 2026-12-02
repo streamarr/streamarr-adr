@@ -12,16 +12,17 @@ This ADR defines how library work runs.
 Library work used to run on bare virtual threads.
 In-memory sets tracked whether a library was busy.
 At startup, a crash-recovery service marked every busy library `UNHEALTHY`.
-A restart therefore discarded the work and reported a failure that nobody caused.
+Streamarr therefore discarded the work on restart and reported a failure that nobody caused.
 
-https://github.com/streamarr/streamarr-server/issues/418[streamarr/streamarr-server#418] keeps a scan busy until every required result is recorded.
+A scan stays busy until every required result is recorded (https://github.com/streamarr/streamarr-server/issues/418[streamarr/streamarr-server#418]).
 A first scan can therefore run for hours.
-link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] adds a third kind of library operation, the removal of items with missing files.
-ADR 0038 also requires every library operation to stop on request and scans to run on a schedule.
+link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] adds a third kind of library operation to remove items with missing files.
+ADR 0038 also requires every library operation to stop on request.
+ADR 0038 also requires scheduled scans.
 
 Probes and artwork steps already run as durable db-scheduler work.
 db-scheduler cannot group scheduled tasks under one job or report when a group has finished.
-A job that spans many tasks therefore belongs to Streamarr.
+Streamarr therefore owns a job that spans many tasks.
 
 == Decision
 
@@ -34,7 +35,8 @@ image::diagrams/0027-library-operation-lifecycle.png[The lifecycle of one librar
 A library has at most one library operation.
 In one transaction, the mutation that requests an operation stores the operation, marks the library busy and schedules one scheduled task.
 An operation therefore never exists without its scheduled task.
-Streamarr rejects every request for work on a busy library with `LibraryBusyError`, even an identical or stronger request.
+Streamarr returns `LibraryBusyError` for every request for work on a busy library.
+Streamarr rejects even an identical or stronger request.
 Streamarr never queues library work.
 
 *Running.*
@@ -43,7 +45,8 @@ An execution that waits therefore never holds probe or artwork threads.
 Every execution starts from the beginning and skips completed work by the normal rules.
 Streamarr keeps no checkpoints.
 
-Each execution that does not complete a stored stop first runs ADR 0038's library folder check, because the folder can change between executions.
+The folder can change between executions.
+Unless an execution completes a stored stop, the execution therefore first runs ADR 0038's library folder check.
 If the check fails, the operation fails.
 The library becomes `UNHEALTHY` with the check's reason.
 
@@ -59,8 +62,9 @@ The operation fails if an unexpected failure occurs or Streamarr cannot record a
 Subject-keyed steps, such as probes and artwork, do not belong to the operation.
 The file watcher, playback and other operations require the same steps.
 An operation takes over a pending primary artwork request by setting the operation's id on the request.
-An operation waits by reading recorded results, never on an in-process signal, because a result can arrive after a restart.
-A scan waits for a recorded probe outcome for each file as the scan found the file, whoever requested the probe.
+An operation waits by reading recorded results.
+The operation never waits on an in-process signal, because Streamarr can record a result after a restart.
+A scan waits for a recorded probe outcome from any requester for each file in the state the scan found.
 Scans and refreshes wait for primary artwork results that carry the operation's id.
 An operation never waits for person or company artwork.
 
@@ -70,7 +74,9 @@ The finishing steps then run in a fixed order.
 Each finishing step is keyed by the operation's id and is idempotent.
 After a restart, Streamarr can therefore run the step again.
 One transaction sets the library's final status and deletes the operation.
-The final status is `HEALTHY` for a finished operation, the prior status for a stopped one and `UNHEALTHY` for a failed operation.
+A finished operation leaves the library `HEALTHY`.
+A stopped operation restores the prior status.
+A failed operation leaves the library `UNHEALTHY`.
 A finished operation therefore marks a library `HEALTHY` only if the library's folder passed the check.
 
 *Stopping.*
@@ -83,7 +89,7 @@ That execution admits no task and runs no folder check.
 A stopped operation skips the finishing steps it has not started and restores the library's prior status.
 
 *Requesters.*
-A server-wide scan schedule requests a scan for each idle library as the System actor and skips each busy library.
+On a server-wide schedule, the System actor requests a scan for each idle library and skips busy libraries.
 A scheduled scan follows every rule of a scan that a ServerAdmin starts.
 Every library operation records its requester and keeps the requester across restarts.
 
@@ -94,7 +100,8 @@ link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-
 
 Explicitly deferred:
 
-* Durable per-task request rows, until an operation needs membership beyond its id, such as a single-title refresh (https://github.com/streamarr/streamarr-server/issues/429[streamarr/streamarr-server#429]) or fix match (https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]).
+* Durable per-task request rows, until an operation's id no longer identifies the operation's results.
+A single-title refresh (https://github.com/streamarr/streamarr-server/issues/429[streamarr/streamarr-server#429]) or fix match (https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]) would need these rows.
 * A startup guard that refuses a second server, until a deployment can run overlapping servers.
 
 == Consequences
@@ -102,8 +109,8 @@ Explicitly deferred:
 * A restart no longer turns a busy library `UNHEALTHY`.
 * After a crash, a library stays busy until db-scheduler finds the lost scheduled task dead.
 * Scheduled scans read every library's storage, even when nothing changed.
-* A refresh after a ServerAdmin fixes the folder marks the library `HEALTHY` without a full scan.
-* A refresh checks the folder only when the refresh starts.
+* After a ServerAdmin fixes the folder, a refresh marks the library `HEALTHY` without a full scan.
+* A refresh checks the folder only at its start.
 A share that unmounts during the refresh therefore shows up at the next operation.
 
 == Rejected Alternatives
@@ -113,7 +120,8 @@ A share that unmounts during the refresh therefore shows up at the next operatio
 Callers could not share a subject-keyed step.
 * Queueing or upgrading operations — a queue needs its own durable state.
 Upgrading an operation refreshes some titles twice.
-* Checkpoints — files change between executions, and a fresh walk reads the current state.
+* Checkpoints — files change between executions.
+A fresh walk reads the current state.
 * Canceling on a stop — canceling breaks pooled connections and leaves items half done.
 * Using the operation's start time to prove that work finished — artwork requested earlier can finish later.
 

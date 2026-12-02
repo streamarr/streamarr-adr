@@ -89,6 +89,7 @@ None at present.
 - [ADR 0062: A Worker Sends Each Probe Report in a Call of Its Own, and the Worker Session Carries Only Commands and Events](adr/0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc)
 - [ADR 0063: A Notification Keeps What Its Recipient Was Told, as a Request or as News, and the Domain That Publishes an Event Decides Who Gets a Notification and What Is Dismissed](adr/0063-notifications-are-stored-per-recipient-as-requests-or-news.adoc)
 - [ADR 0064: Copied Audio Ends Playback at Its Last Media Segment](adr/0064-copied-audio-ends-playback-at-its-last-segment.adoc)
+- [ADR 0065: Below the Segment Folder, the Server Deletes Only the Entries That the Segment Store Writes](adr/0065-below-the-segment-folder-the-server-deletes-only-what-the-segment-store-writes.adoc)
 
 ## Domain language
 

@@ -1,0 +1,78 @@
+= ADR 0101: Playback and Library Scans Never Follow a Soft Link, and a Scan Stores What It Skips
+
+== Status
+
+Accepted
+
+== Context
+
+A soft link, or symbolic link, is a file-system entry that points at another path.
+A hard link is another name for the same file, so a hard link is an ordinary file.
+The server serves source files below the media root for direct play (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
+A worker reads those files for HLS (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+
+A check of a path by its name, followed by an open by the same name, leaves a window between the check and the open.
+In that window, anyone who can write to the library can swap a folder or the file for a soft link to a file outside the media root.
+The server would then serve that file to a viewer.
+A soft link's target can change after any check, so no check proves a target safe.
+When a scan silently skips an entry, the ServerAdmin cannot see why the file is missing from the library.
+
+== Decision
+
+Playback, workers and library scans never follow soft links below the media root.
+For direct play, the server walks from the media root one path component at a time.
+The server opens each component without following links.
+The server serves every byte of the response from that one open file.
+The server never opens the file again by its name.
+The server answers `404 Not Found` when any component of the file's path below the media root is a soft link.
+The worker refuses a soft link before the worker starts FFmpeg (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+
+The scan skips every soft link below the library folder: a soft link to a file, a soft link to a folder and a broken soft link.
+The scan never descends into a soft-linked folder.
+The file watcher also skips a file when the file, or any folder from the library folder down to the file, is a soft link.
+
+The scan stores each entry that the scan skips as a skipped file of the library.
+Each skipped file has a typed reason: `SOFT_LINK`, `UNSUPPORTED_FILE_TYPE` or `UNREADABLE`.
+The scan stores a soft link even when the ignore rules would drop the link's name.
+A skipped file is not an item result.
+A skipped entry never becomes a media file, so the entry has no step and no item result.
+A skipped file names the soft link itself, never the link's target (link:0012-filepath-uri-encoding.adoc[ADR 0012]).
+The library keeps the skipped files of its latest walk.
+A ServerAdmin pages through a library's skipped files (link:0014-protocol-agnostic-pagination.adoc[ADR 0014]).
+
+`addLibrary` refuses a library folder when the library folder, or any folder between the media root and the library folder, is a soft link.
+The payload returns a typed error (link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026]).
+The library folder check fails under the same conditions (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027], link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038]).
+If someone places a soft link above the library folder after `addLibrary`, the next library operation fails and the library turns `UNHEALTHY`.
+A file that a hard link names scans and plays like any other file.
+
+== Consequences
+
+A library that reaches its files through soft links below the library folder keeps those items after its next scan.
+The scan marks the files of those items unreadable under link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038], and the items no longer play.
+The ServerAdmin must mount the real folders instead, for example with a bind mount.
+The ServerAdmin sees only the entries that the latest walk skipped.
+
+With a soft link above the library folder, every later library operation fails until the ServerAdmin mounts the real folder.
+Playback answers `404 Not Found` for that library's files as soon as the soft link appears.
+Adding a library below a soft link also fails until the ServerAdmin mounts the real folder.
+
+== Rejected Alternatives
+
+* Resolve the real path, check that the path lies under the media root and open the file by name: a component swapped in the window defeats the check.
+* Follow only the soft links whose targets lie under the media root: a link's target can change after the check.
+* Store each skipped soft link as an item result: the entry has no media file and no step.
+* Skip soft links without storing them: the ServerAdmin cannot see why a title is missing.
+* Leave out the soft links whose names the ignore rules drop: a linked subtitle file would stay hidden.
+* Add a library below a soft link and scan the library normally: the scan would list items that never play.
+
+== References
+
+* link:0012-filepath-uri-encoding.adoc[ADR 0012] defines file path encoding.
+* link:0014-protocol-agnostic-pagination.adoc[ADR 0014] defines paging.
+* link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] defines typed errors.
+* link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] defines library operations.
+* link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] governs worker file access.
+* link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] governs unreadable files and library folder checks.
+* link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045] defines direct play.
+* https://github.com/streamarr/streamarr-server/pull/745[streamarr/streamarr-server#745]: skipped files for the ServerAdmin.

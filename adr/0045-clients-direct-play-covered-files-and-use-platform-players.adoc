@@ -1,630 +1,117 @@
-= ADR 0045: In Original Quality, a Client Direct-Plays Each File Its Capability Declaration Covers, and Each Client Uses Its Platform's Own Player
+= ADR 0045: In Original, the Server Direct-Plays Each File That the Client Capability Declaration Covers, and Falls Back to HLS
 
 == Status
 
 Accepted
 
-This decision takes up the direct play that link:0007-transcode-first-with-smart-remux.adoc[ADR 0007] deferred.
-ADR 0007 listed direct play as a future optimization for clients that open the source container natively.
-This decision overturns none of ADR 0007's decisions.
-ADR 0007 stays Accepted.
-ADR 0007's rule that routes all streams through FFmpeg still holds for every stream that is not direct-played.
-This decision relies on link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019] for held segment requests and for the server's preparing-or-ready events.
-
-An amendment for https://github.com/streamarr/streamarr-server/issues/59[streamarr/streamarr-server#59] settles five questions about direct play.
-The declaration must cover every audio track in the file, not only the selected audio (<<decision-every-audio-track>>).
-Probe version 7 adds the sample entry of the file's video stream and the file's major brand (<<decision-source-facts>>).
-MP4 and MOV are separate source containers, and the major brand tells them apart (<<decision-mp4-and-mov>>).
-The server checks the playback authority when each direct-play request starts, and a response that is already streaming finishes (<<decision-authority>>).
-The stream session's payload has one GraphQL type for each delivery (<<decision-payload>>).
-
-A later amendment for the same issue settles the source container values and the sample entries.
-Every video capability entry that lists MP4 or MOV also lists the sample entries that the player opens (<<decision-sample-entries>>).
-The declaration names eight source containers, and the M4V and 3GP brands and a file without an `ftyp` box count as MP4 (<<decision-mp4-and-mov>>).
-Playback and library scans never follow a soft link, and the server serves each direct-play response from the file that it opened without following links (<<decision-no-soft-links>>).
-On a worker, FFmpeg runs in a sandbox that limits it to the media root (link:0033-transcode-worker-is-a-separate-service.adoc#decision-ffmpeg-sandbox[ADR 0033]).
-The server reports three direct-play metrics (<<decision-metrics>>).
-The web client direct-plays MP4 and WebM files in the browser's own video element (<<decision-web>>).
-
-A third amendment, for https://github.com/streamarr/streamarr-server/pull/745[streamarr/streamarr-server#745], settles how a ServerAdmin sees the soft links that a scan skips.
-The scan stores each one as a skipped file, not as an item result (<<decision-no-soft-links>>).
-`addLibrary` refuses a library folder that sits below a soft link.
-Every library operation's library folder check fails when a soft link leads to the library folder, so a soft link placed above the library folder later stops the next scan or refresh.
-
-NOTE: link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052] adds further fallbacks in Original.
-After a format error during the HLS copy, the server falls back to an encode, and the playback choice changes to Auto.
-Before that encode, a failed Dolby Vision copy whose compatible base the client declares falls back to the copy with Dolby Vision stripped, and Original stays selected.
-The fallback from direct play to HLS at original quality stays as this ADR decides.
-When the server rules out the HLS copy after direct play fails, the server falls back to an encode instead, and that encode plays in Auto.
-
-NOTE: link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055] changes when Original direct-plays.
-When an applied audio delay is not 0, Original plays the HLS copy instead of direct play whenever one capability entry accepts an HLS copy that can apply the delay.
-
-NOTE: An amendment has a client whose player switches audio tracks in place name the audio track that plays in each timeline report (<<decision-every-audio-track>>).
-The server then measures the watch progress of a direct-play stream session against the later end of the video and of that track (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-media-end[ADR 0037]).
-
 == Context
 
-Before this decision, every stream plays over HLS (HTTP Live Streaming).
-HLS delivers media as short media segments that a playlist lists.
-An HLS stream offers one or more variants.
-A variant is one quality level of the media.
-The playlist lists each variant in an `EXT-X-STREAM-INF` tag.
-For each variant, the server dispatches a job to a worker.
-Each dispatch is a job attempt.
-Each job attempt runs its own FFmpeg process.
-A producer is the worker module that reads one job attempt's FFmpeg output and delivers that attempt's media segments.
-The worker runs FFmpeg even for a file whose codecs the client already plays.
-For such a file, FFmpeg runs a stream copy.
-A stream copy passes the source video through unchanged.
-The player still waits for the producer at start and after every seek.
+Before this decision, every stream played over HLS from a worker, and link:0007-transcode-first-with-smart-remux.adoc[ADR 0007] deferred direct play.
+Even for a stream copy, the player waits for the producer at the start and after every seek.
 
-Direct play means that the server sends the source file itself.
-The client's player reads the source file with HTTP byte-range requests.
-A byte-range request asks the server for one span of a file's bytes.
-The source container is the container of a media file as the probe found it, such as Matroska, MP4 or MPEG-TS.
-
-Each client sends the server a client capability declaration (https://github.com/streamarr/streamarr-server/issues/395[streamarr/streamarr-server#395]).
-A client capability declaration records the combinations of formats that the client's player and delivery path can accept.
-The server chooses each output from the client capability declaration.
-Playback can still fail after that choice.
-
-The viewer picks a playback choice.
-Original is the playback choice that plays the source at its own quality.
-Auto is the playback choice in which the player adapts quality to bandwidth across the variants.
-A format error is a player error that concerns the media format itself, not the network or the server.
-A playback session is the logical span of one viewing of a media title.
-A format attempt is one output format that the server chooses within a playback session.
-Each playback session has a format-attempt budget that limits how many format attempts the playback session uses (https://github.com/streamarr/streamarr-server/issues/401[streamarr/streamarr-server#401]).
-The initial format is the first format attempt.
-Before this decision, only an Auto recovery after a format error adds another format attempt to the budget.
-
-Streamarr has three clients.
-The Apple client runs on tvOS and iOS.
-The Android TV client runs on Android TV devices.
-The web client runs in browsers.
-Each client needs a player.
-Streamarr checks TV playback on an Apple TV 4K and on an NVIDIA SHIELD TV Pro, which is an Android TV device.
-Both TVs are in daily use, so they are not available to check each change.
-The tvOS simulator and the Android TV emulator check each change instead.
-The checks on the two TVs run once for each epic, after every issue in the epic closes.
-
-Each player handles a held segment request in its own way.
-A held segment request is a media segment request that the server holds open until the producer delivers the segment (ADR 0019).
-For each held segment request, the server publishes whether the server is still preparing the segment or the segment is ready (ADR 0019).
-These messages are the preparing-or-ready events.
+The server chooses each output from the client capability declaration (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049]).
+During direct play, byte-range requests do not tell the server which audio track plays.
+Players in Chromium and Firefox cannot select an audio track inside a file.
+AVPlayer showed a black picture for an `hev1` HEVC file and reported no error.
+Only the client knows which sample entries its player opens.
 
 == Decision
 
+image::diagrams/0045-direct-play-or-hls.png["A playback session in Original asks whether the client capability declaration covers the source container, the video stream and its sample entry, every audio track and any selected subtitle. Yes leads to direct play of the source file with no worker. No, or Auto, leads to HLS from a job attempt on a worker. A format error, or an audio switch on a player that cannot select a track, moves direct play to HLS at original quality."]
+
 [[decision-direct-play]]
-=== In Original, a client gets the source file when its capability declaration covers the file
-
-When the viewer picks Original and the client capability declaration covers a media file, the server serves the source file itself over HTTP byte-range requests.
-Direct play starts no job attempt and no FFmpeg process.
-The server stores no media segments for a direct-played file.
-HLS stays the fallback for direct play.
-HLS also delivers every stream that the server does not direct-play.
-
-The server never chooses direct play for a playback choice other than Original.
-Original is the default playback choice on tvOS.
-A direct-played file therefore always plays at original quality.
-In Auto, the server always delivers adaptive HLS.
-The iOS client gets direct play from the same Apple code as the tvOS client when the viewer picks Original.
-The final round of iPhone checks verifies direct play on iOS.
+When the viewer picks Original and the declaration covers a media file, the server direct-plays the file over HTTP byte-range requests.
+Direct play starts no job attempt and stores no media segments.
+The server never direct-plays outside Original.
+Every file that the declaration does not cover plays over HLS.
+Direct play serves only complete files that already exist.
 
 [[decision-coverage]]
-=== The declaration must cover the container, the video, the audio and any subtitle
-
-The stream decision of link:0013-stream-decision-architecture.adoc[ADR 0013] chooses direct play only when the client capability declaration covers all of the following parts of the file:
-
-* the source container
-* the video stream
-* every audio track in the file (<<decision-every-audio-track>>)
-* any selected subtitle
-
-An image subtitle track stores each cue as a picture.
-PGS and VobSub are image subtitle formats.
-A client with a subtitle layer draws a selected subtitle above the player from the data that the server sends (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-subtitle-layer[ADR 0043]).
-A subtitle that the client's layer draws counts as covered.
-For a client without that layer, a selected image subtitle must be burned into the video, so the file plays over HLS.
-A forced track is a subtitle track that the file marks for display even when subtitles are off.
-In some cases, the server burns in a forced image track automatically for a client without the layer (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
-A forced image track that the server burns in automatically counts as a selected subtitle.
-A file therefore plays over HLS whenever the server burns in the file's forced image track.
-
-[[decision-every-audio-track]]
-=== The declaration must cover every audio track in the file
-
-During direct play, the player picks the audio track that the file starts with.
-AVPlayer picks the track by its own media-selection rules.
-When the player can select an audio track, as AVPlayer and Safari's player can, the client then selects the audio track that the stream decision names from the Profile's language preferences (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-languages[ADR 0043]).
-The viewer can also switch to another audio track inside the file, and the player switches in place.
-The server sees only byte-range requests, so the requests do not tell the server which audio track plays.
-
-Direct play therefore needs every audio track in the file to be covered, not only the audio that the stream decision selects.
-An audio track is covered only when one audio capability entry accepts the track and lists the file's source container (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc#decision-delivery-paths[ADR 0049]).
-A file with one audio track that the declaration does not cover plays over HLS.
-
-A client whose player switches audio tracks in place names the audio track that plays in each timeline report.
-The report names the track by its position among the file's audio tracks in stream order, as an optional `audioTrackPosition`.
-Until a timeline report names a track, the server measures watch progress against the latest end of the video and of every audio track in the file.
-Once a timeline report names a track, the server measures watch progress against the later end of the video and of that track (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-media-end[ADR 0037]).
-The active-streams view shows the audio track that the latest timeline report named (link:0013-stream-decision-architecture.adoc[ADR 0013]).
-
-A client whose player cannot select an audio track inside a directly played file, such as a web client in Chromium or in Firefox, starts on a track that the file's own flags and the browser decide:
-
-* In a Matroska or WebM file, both browsers play the first audio track and ignore the default flag.
-* In an MP4 or MOV file, Firefox plays the first audio track and ignores the track's enabled flag.
-Chromium plays the first audio track whose enabled flag is set.
-When no audio or video track is enabled, Chromium plays the first audio track.
-When only the video track is enabled, Chromium plays no audio.
-
-Firefox sees only that first track, even with `media.track.enabled`.
-The server cannot tell these browsers apart, so that client direct-plays a file only when every such browser starts on the chosen audio track (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-languages[ADR 0043]).
-The chosen audio track must be the file's first audio track.
-In an MP4 or MOV file, that first audio track must also be enabled, or no audio or video track may be enabled.
-When the chosen audio track is another track, the file plays over HLS from the start.
-When the viewer switches a direct-played file to another audio track, the client replaces the direct-play stream session with an HLS stream session at the viewer's position, as after a format error (<<decision-format-error>>).
-That replacement uses none of the format-attempt budget.
-An audio switch then follows ADR 0043's rules for every HLS stream session.
-A switch between audio renditions (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-audio-renditions[ADR 0043]) keeps the video playing.
-A switch to a track that needs another audio codec replaces the stream session at the viewer's position (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-restart-tracks[ADR 0043]).
-So does a switch that changes which forced image track is burned in (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#decision-image-subtitles[ADR 0043]).
-Neither replacement uses the format-attempt budget.
-
-[[decision-authority]]
-=== Every direct-play request passes the live playback-authority check when the request starts
-
-Every direct-play request passes the same live playback-authority check as playlist and segment requests (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
-The server checks the authority when each request starts, as for a file download.
-After the authority ends, the server denies the next request.
-A response that is already streaming when the authority ends still finishes.
-The server does not check the authority again while a response streams.
-The server only reads the source file.
-
-[[decision-no-soft-links]]
-=== Playback and library scans never follow a soft link
-
-A soft link, or symbolic link, is a file-system entry that points at another path.
-A hard link is another name for the same file, so a hard link is an ordinary file.
-
-The server answers `404 Not Found` to a direct-play request when any component of the file's path below the media root is a soft link.
-The server opens the file by walking from the media root one path component at a time, and it opens each component without following links.
-The server then serves every byte of the response from that open file.
-The server never opens the file again by its name.
-The worker refuses a soft link before it starts FFmpeg, and a sandbox keeps FFmpeg inside the media root (link:0033-transcode-worker-is-a-separate-service.adoc#decision-ffmpeg-sandbox[ADR 0033]).
-
-The library scan skips every soft link below the library folder.
-A soft link to a file, a soft link to a folder and a broken soft link are all skipped.
-The scan never descends into a soft-linked folder.
-
-The scan stores each soft link that it skips as a skipped file, with the reason `SOFT_LINK`.
-A skipped file belongs to the library and holds the soft link's path and the reason.
-A library holds at most one skipped file for each path.
-The stored path names the soft link itself, never its target, so a soft link to a folder never ends with a separator (link:0012-filepath-uri-encoding.adoc[ADR 0012]).
-A skipped file's id comes from its library and its path.
-A rescan that skips the same soft link therefore gives it the same id, and a cursor keeps its place.
-The scan stores a soft link even when the ignore rules would drop its name.
-The scan stores two other skipped files in the same way, each with its own reason.
-`UNSUPPORTED_FILE_TYPE` is a regular file that the ignore rules keep and whose extension is not a supported video type.
-`UNREADABLE` is an entry whose attributes the scan cannot read after it lists the entry.
-An entry or folder that the scan cannot read while it lists the library folder still fails the scan, so a scan that did not list every folder never finishes and changes no file's availability (link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038]).
-Like a soft link, an `UNREADABLE` entry is stored even when the ignore rules would drop its name, because the scan cannot tell what the entry is.
-The scan stores no skipped file for an entry that has gone by the time the scan reads it, or for a regular file whose name the ignore rules drop.
-The file watcher stores no skipped file; the next scan stores it.
-When a scan's walk starts, it deletes the library's skipped files that other library operations stored.
-The list therefore shows what the latest walk skipped.
-An execution after a restart keeps the skipped files that its own operation stored (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
-A scan that stops before its walk starts, or whose library folder check fails at its start, keeps the earlier list.
-A scan whose check fails again before it removes items with missing files keeps the list that its own walk stored.
-Removing the library deletes its skipped files.
-A ServerAdmin pages through a library's skipped files in path order through `Library.administration.skippedFiles` (link:0014-protocol-agnostic-pagination.adoc[ADR 0014]).
-
-The file watcher skips a file when the file, or any folder from the library folder down to the file, is a soft link.
-The file watcher runs outside any library operation, so it stores no skipped file.
-The next scan stores the skip.
-
-A file record whose path holds a soft link below the library folder becomes `UNREADABLE` under link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] when a scan reaches its finishing steps, so the scan never confirms it missing and never removes its item.
-A file that a hard link names scans and plays like any other file.
-
-`addLibrary` refuses a library folder when any folder between the media root and the library folder is a soft link, or when the library folder itself is a soft link.
-The payload returns a typed error (link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026]).
-The error tells the ServerAdmin that the path passes through a soft link and to mount the real folder instead, for example with a bind mount.
-
-The library folder check (link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc#library-folder-check[ADR 0038]) fails with a soft-link reason when the library folder, or any folder between the media root and the library folder, is a soft link.
-The check reads each folder by its current name at the start of every scan, refresh and removal of items with missing files (link:0027-library-operations-are-durable-jobs.adoc#library-folder-check[ADR 0027]).
-A soft link placed above the library folder after `addLibrary` therefore fails the next library operation.
-That operation walks no folder, fetches no metadata, removes nothing and changes no file's availability, and the library turns `UNHEALTHY`.
-
-*Why:* A check of a path by its name, followed by an open by the same name, leaves a window between the two.
-In that window, anyone who can write to the library can swap a folder or the file for a soft link to a file outside the media root.
-The server would then serve that file to a viewer.
-An open of each component without following links, and a response from that one open file, leave no such window.
-Refusing every soft link is simpler than deciding which link targets are safe, because a link's target can change after any check.
-A scan that skipped no soft link would list files that playback then refuses.
-A skipped file tells the ServerAdmin why a file is missing from the library.
-A skipped file is not an item result.
-An item result is the outcome of a step for a subject that a library operation processes, such as a media file in a scan.
-A soft link never becomes a media file, so it has no step and no item result.
-A linked name that the ignore rules drop still matters: a linked subtitle file will matter once the scan reads subtitle files beside a video.
-A library whose folder sits below a soft link would scan, and playback would then refuse every one of its files.
-Refusing that folder in `addLibrary` reports the problem before any scan.
-The library folder check reports a soft link that appears later, so the library shows `UNHEALTHY` and the ServerAdmin learns why its files no longer play.
-
-[[decision-metrics]]
-=== The server reports open direct-play responses, the bytes that they serve and their answers
-
-The server reports three metrics for direct play:
-
-* a gauge of the direct-play responses that are open;
-* a counter of the bytes that direct play serves;
-* a counter of direct-play requests by their answer: `200`, `206`, `404` and `416`.
-
-*Why:* Direct play starts no job attempt, so no worker metric shows its load.
-The open responses and the bytes show the load that direct play puts on the server's storage and network.
-The answers show refused paths and range requests that the server could not satisfy.
+The stream decision (link:0013-stream-decision-architecture.adoc[ADR 0013]) requires the declaration to cover the source container, the video stream, every audio track and any selected subtitle.
+A subtitle that the client's own subtitle layer draws counts as covered.
+Without that layer, a selected image subtitle, or a forced image track that the server burns in automatically, makes the file play over HLS (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
 
 [[decision-source-facts]]
-=== Probe version 7 reports the sample entry of the file's video stream and the file's major brand
-
-Direct play needs two facts about the file as the file is stored.
-The HLS path needs neither fact.
-
-The first fact is the sample entry of the file's video stream, such as `hvc1`, `hev1`, `dvh1`, `dvav` or `avc1`.
-A sample entry is the four-character code that names a video stream's coding format in an MP4 or MOV file.
-The stored codec string cannot stand in for that fact.
-The codec string names the sample entry of a stream copy, which the worker writes as `hvc1` or `avc1` (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
-A source tagged `dvh1` or `hev1` therefore has the same codec string as a source tagged `hvc1`.
-Direct play of a Dolby Vision profile 8.2 or profile 9 file depends on the source's sample entry (https://github.com/streamarr/streamarr-server/issues/395[streamarr/streamarr-server#395]).
-A profile 8.2 file tagged `hvc1` or a profile 9 file tagged `avc1` is eligible for a client that declares the base codec and SDR.
-A profile 8.2 file tagged `dvh1` or a profile 9 file tagged `dvav` is not eligible for any client.
-A Matroska file stores no sample entry, and a profile 8.2 file in Matroska is eligible for a client that declares the base codec and SDR.
-
-The second fact is the file's major brand, which <<decision-mp4-and-mov>> uses.
-
-The worker adds both facts to probe version 7, which has not shipped yet (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-7-source-facts[ADR 0032]).
-The upgrade to probe version 7 already re-scans every file, so both facts arrive without a second re-scan.
-A file whose stored outcome predates probe version 7 has neither fact.
-Such a file plays over HLS until the server stores the file's probe version 7 outcome.
-
-[[decision-mp4-and-mov]]
-=== MP4 and MOV are separate source containers, and the major brand tells them apart
-
-ffprobe reads MP4, M4V and MOV files with one demuxer, so the demuxer's name cannot tell MP4 from MOV.
-Probe version 7 therefore reports the file's major brand, which the file's `ftyp` box names.
-QuickTime's major brand `qt  ` makes the source container MOV.
-Every other major brand makes the source container MP4.
-Those brands include the MPEG-4 brands, such as `isom` and `mp42`, the M4V brand `M4V ` and the 3GP brands, such as `3gp4`.
-A file that the MP4 demuxer reads without an `ftyp` box also counts as MP4, because ISO/IEC 14496-12 reads such a file as the brand `mp41`.
-The server never reads the source container from the file name or its extension.
-MP4 and MOV are separate values in the declaration, so a capability entry lists MP4, MOV or both.
-The `Content-Type` of a direct-play response follows the source container: `video/mp4` for MP4 and `video/quicktime` for MOV.
-
-The declaration names eight source containers:
-
-* `MP4`, which includes M4V and 3GP files;
-* `MOV`;
-* `MATROSKA`, which includes WebM;
-* `MPEG_TS`, which includes M2TS;
-* `MPEG_PS`;
-* `AVI`;
-* `ASF`;
-* `FLV`.
-
-The Apple client lists only `MP4` and `MOV`, because AVPlayer opens only MP4, M4V, MOV and 3GP files.
-
-*Why:* AVPlayer and the browsers open an M4V or 3GP file as they open an MP4 file, so no client needs to tell those files apart from MP4.
-A file without an `ftyp` box predates the box, and the standard that defines the box tells a reader to treat such a file as `mp41`.
-WebM is a subset of Matroska, and M2TS is MPEG-TS with a 4-byte timestamp before each packet, so one value covers each pair.
+The server reads the source container and the video stream's sample entry from stored probe facts (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+A file without either fact plays over HLS.
+MP4 and MOV are separate source containers, and the file's major brand tells them apart, never the file name.
 
 [[decision-sample-entries]]
-=== A video capability entry that lists MP4 or MOV also lists the sample entries that the player opens
+Every video capability entry that lists MP4 or MOV for direct play also lists the sample entries that its player opens.
+The server refuses a declaration in which such an entry lists none.
+An MP4 or MOV video stream is covered only when its entry lists the stream's sample entry.
+A stream with an unknown sample entry, or with more than one, is never covered.
+Entries for other source containers, or for HLS only, list none.
+A client lists a sample entry only after its player plays a real test file with that entry.
 
-Every video capability entry that lists `MP4` or `MOV` for direct play also lists the sample entries that the player opens from those containers.
-The server refuses a declaration in which such an entry lists no sample entry.
-An MP4 or MOV file's video stream is covered for direct play only when the entry also lists the stream's sample entry, as probe version 7 reports it (<<decision-source-facts>>).
-An MP4 or MOV video track with more than one sample entry is never covered, because a later chunk can select a sample entry that the entry does not list.
-Probe version 7 reports no sample entry for such a track (link:0032-media-file-probe-results-are-persisted.adoc#probe-version-7-source-facts[ADR 0032]), and an MP4 or MOV file without a reported sample entry is never covered.
-The other source containers store no sample entry.
-An entry that lists only such containers, such as `MATROSKA` for WebM, lists no sample entries, and a file in such a container is matched on its other facts alone.
-An entry that applies only to HLS lists no sample entries, because the worker writes each HLS copy's sample entry itself, such as `hvc1` for an HEVC copy (link:0013-stream-decision-architecture.adoc[ADR 0013]).
+[[decision-every-audio-track]]
+Every audio track in the file needs one audio capability entry that accepts the track and lists the source container.
+The client declares whether its player can select an audio track inside a direct-played file.
+When the player can, the client selects the audio track that the stream decision names.
+When the player cannot, the file direct-plays only when the chosen audio track is the file's first audio track.
+In an MP4 or MOV file, that track must also be enabled, or no audio or video track may be enabled.
+Otherwise the file plays over HLS from the start.
+When the viewer then switches to another audio track, the client moves to an HLS stream session at the viewer's position, and uses no format attempt.
+A client whose player switches tracks in place names the playing audio track in each timeline report.
+The server then measures watch progress against the later end of the video and of that track.
+Until then, the server measures against the latest end of the video and of every audio track (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
 
-The Apple client lists `avc1`, `hvc1`, `dvh1` and `av01`.
-The Apple client never lists `hev1` or `dvhe`.
-The web client asks the browser about each sample entry on its own and lists only the sample entries that the browser accepts.
-Safari accepts only `hvc1` for HEVC.
-Each client lists a sample entry only after its player plays a real test file with that sample entry.
+[[decision-authority]]
+Each direct-play request passes the live playback-authority check when the request starts (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
+After the authority ends, the server denies the next request.
+A response that is already streaming still finishes without a second check.
 
-*Why:* In the tvOS simulator, AVPlayer opened an MP4 or MOV file whose HEVC sample entry is `hev1`, played the sound over a black picture and reported no error (<<evidence-coverage>>).
-Without a list, the server would offer such a file for direct play.
-The client would then have to detect the black picture itself and spend a format attempt on a second start.
-Only the client knows which sample entries its player opens, so the list belongs in the client's declaration.
-An explicit list is required, so a client cannot silently accept every sample entry by leaving the list out.
+[[decision-no-soft-links]]
+The server opens the source file without following soft links, and serves every byte from that one open file (link:0101-playback-and-library-scans-never-follow-a-soft-link.adoc[ADR 0101]).
 
 [[decision-payload]]
-=== The stream session's payload has one GraphQL type for each delivery
-
-The GraphQL payload of a stream session is an interface, `StreamSession`.
-`HlsStreamSession` and `DirectPlayStreamSession` implement that interface, one type for each delivery.
-The interface holds the fields that both deliveries share: the stream session's `id` and its `streamUrl`.
-For HLS, `streamUrl` points at the multivariant playlist.
-For direct play, `streamUrl` points at the source file.
-Each type holds only the fields that its own delivery has.
-For example, only `HlsStreamSession` has a `transcodeMode`.
-No field carries meaning through null.
-A client reads the delivery from the payload's type.
+The GraphQL payload of a stream session is the interface `StreamSession`, with the types `HlsStreamSession` and `DirectPlayStreamSession`.
+A client reads the delivery from the type, and no field carries meaning through null.
 
 [[decision-format-error]]
-=== A format error during direct play falls back to HLS at original quality
-
-When the player cannot play a direct-played file, the client reports a format error.
-The server then falls back to HLS at original quality.
-The HLS stream that the server delivers after a direct-play format error counts as one format attempt against the playback session's format-attempt budget (https://github.com/streamarr/streamarr-server/issues/401[streamarr/streamarr-server#401]).
-The glossary's *Format attempt* entry counts that HLS format attempt as well as each Auto recovery.
-When the HLS format attempt is an HLS copy, the playback choice stays Original, so the client shows no caution symbol.
-When the server rules out the HLS copy, the HLS format attempt is an encode, and that encode plays in Auto with a caution symbol on the quality control (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc#decision-caution[ADR 0052]).
-After a format error during that HLS format attempt, the server falls back to the copy with Dolby Vision stripped or to an encode (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
-
-[[decision-complete-files]]
-=== Direct play serves only complete files, and HLS stays the delivery format
-
-Direct play serves a complete file that already exists.
-HLS stays the delivery format for everything else.
-Streamarr does not adopt MoQ (Media over QUIC) transport.
-Streamarr does not deliver media while an encoder is still producing that media.
+After a format error during direct play, the server falls back to HLS at original quality, and spends one format attempt.
+When that HLS stream is a copy, Original stays selected.
+When the server rules out the copy, the server encodes, and the encode plays in Auto.
+link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052] decides the fallbacks after a failed copy.
+link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055] decides when an audio delay makes Original play the HLS copy instead.
 
 [[decision-tv-measurements]]
-=== Each TV client's direct play merges after an emulator check, and the TV measurements run after the epic closes
+Each TV client's direct play merges after a check in the tvOS simulator or the Android TV emulator.
+Each TV is measured once, after streamarr/streamarr-server#495 closes.
+Streamarr turns off direct play on a TV where direct play does worse than HLS.
 
-Streamarr adds direct play to one TV client at a time.
-A TV client's direct play merges after a check in the tvOS simulator or the Android TV emulator.
-The measurements on each TV run once, after every issue in https://github.com/streamarr/streamarr-server/issues/495[streamarr/streamarr-server#495] closes.
-The measurements play public samples in Original: FATE samples and Creative Commons masters in each container and codec that the TV declares.
-The measurements count how many files of the sample the server offers that TV for direct play.
-The measurements count how many of those offered files play.
-The measurements record direct-play start and seek times on that TV.
-If direct play does worse than HLS on a TV, Streamarr turns off direct play on that TV in a new issue.
+Explicitly deferred:
 
-[[decision-tv-first]]
-=== The TV clients come first
-
-The TV clients are Streamarr's primary consumers.
-Streamarr therefore judges each player or delivery choice first by the choice's effect on the Apple TV and on Android TV.
-
-[[decision-players]]
-=== Each client uses its platform's own player
-
-Each client uses its platform's own player.
-The Apple client uses AVPlayer.
-The Android TV client uses Media3 ExoPlayer.
-ExoPlayer uses OkHttp as its HTTP stack.
-The web client uses hls.js with the hold-aware controller for HLS, and the browser's own `<video>` element for direct play (<<decision-web>>).
-The hold-aware controller is the web client's quality controller for hls.js.
-The hold-aware controller accounts for held segment requests.
-
-The web client pins hls.js to an exact version.
-The Android TV client pins Media3 and OkHttp to exact versions.
-Every hls.js upgrade runs the hold-aware controller's tests before the upgrade merges.
-
-No client uses libmpv as its main playback engine.
-libmpv may return only as an opt-in second engine for direct play.
-
-[[decision-web]]
-=== The web client direct-plays MP4 and WebM in the browser's own video element
-
-The web client direct-plays a covered file in the browser's own `<video>` element.
-It declares the `MP4` and `MATROSKA` source containers, the second for WebM, only where the browser plays them.
-It asks the browser about each codec, container and sample entry before it declares them (<<decision-sample-entries>>).
-The web client keeps hls.js for every stream that plays over HLS.
-Issue https://github.com/streamarr/streamarr-server/issues/59[streamarr/streamarr-server#59] builds the web client's direct play beside the Apple client's.
-
-*Why:* Browsers open MP4 and WebM files in their own video element with byte-range requests, so direct play needs no player library.
-A covered file then starts and seeks without waiting for a producer, as on the TV clients.
-
-[[decision-safari]]
-=== Safari keeps hls.js and offers AirPlay
-
-In Safari, the web client keeps hls.js for HLS.
-Direct play in Safari uses the browser's own `<video>` element, as in every browser (<<decision-web>>).
-The web client uses Safari's native HLS player only where hls.js cannot run.
-ManagedMediaSource is the media-source API that hls.js uses in Safari.
-The web player offers AirPlay by giving ManagedMediaSource the HLS URL as an alternate source.
-The web player offers AirPlay only after a check in real Safari passes.
-
-[[decision-hold-aware]]
-=== The hold-aware controller keeps quality during held segment requests
-
-The hold-aware controller never abandons a held segment request.
-The hold-aware controller never switches down because of a held segment request.
-The hold-aware controller uses the server's preparing-or-ready events (ADR 0019) to select quality.
-When no preparing-or-ready events arrive, the hold-aware controller falls back to its own detection of held segment requests.
-
-[[explicitly-deferred]]
-=== Explicitly deferred
-
-* Remux-to-play, which repackages a file into a container that the player opens, so that more files direct-play.
-* How the declaration names the subtitle formats that a player plays from inside a file.
-https://github.com/streamarr/streamarr-server/issues/506[streamarr/streamarr-server#506], which adds subtitle selection, decides that question.
-* Sample entries in audio capability entries.
-The probe reports only the video stream's sample entry, so an audio capability entry lists none.
-* libmpv as an opt-in second engine for direct play.
-* Quality selection from the preparing-or-ready events on the TV clients, until a device test shows a need.
-ADR 0019 records this deferral.
+* Remux-to-play.
+* How the declaration names subtitle formats inside a file (streamarr/streamarr-server#506).
 
 == Consequences
 
-* A direct-played file runs no FFmpeg process, uses no worker time and stores no media segments.
-A direct-played start or seek waits on the network and the player, not on a producer.
-* Direct play has no adaptive quality.
-A direct-played file plays at the file's own bitrate.
-A link slower than that bitrate stalls direct play instead of lowering quality.
-Original already plays at the source's own quality and never adapts.
-Auto needs adaptive quality, so Auto stays on HLS.
+* A direct-played start or seek waits for no producer and uses no worker.
+* Direct play cannot adapt quality, so a link slower than the file's bitrate stalls.
 * A direct-played seek depends on the source's keyframe spacing.
-* During direct play, the client manages its own buffer.
-The server sees only byte-range requests.
-* The server now has two delivery paths, HLS and direct play.
-ADR 0007's consequence of "no separate direct-play infrastructure" holds only for streams that are not direct-played.
-* On the Apple TV, direct play helps only files in a source container that AVPlayer opens, such as MP4 and MOV.
-AVPlayer does not open Matroska, so a Matroska file keeps playing over HLS as a stream copy, even when AVPlayer plays its codecs.
-* In Original, a format error on a direct-played file spends one format attempt from the playback session's budget.
-Before this decision, only Auto spent that budget after a format error.
-* The Apple TV and Android TV can get direct play at different times, because each TV client adds direct play in its own issue.
-* Direct play can reach a TV before the measurements on that TV run.
-Until those measurements run, a format error on a direct-played file falls back to HLS through the format-attempt budget.
-* A pinned player library changes only through a deliberate upgrade.
-* A file with one audio track that the declaration does not cover plays over HLS, even when the declaration covers the selected audio.
-* On a web client in Chromium or Firefox, a file whose chosen audio track is not its first audio track plays over HLS.
-The viewer's first switch away from the first audio track of a direct-played file replaces the stream session, so the video pauses while the HLS stream session starts at the viewer's position.
-* A revoked viewer keeps receiving a response that was already streaming when the authority ended.
-An open-ended range, such as `bytes=0-`, can carry the rest of the file in that one response.
-An HLS media segment, by contrast, lasts about 3 s.
-* Probe version 7 grows by two facts, so the re-scan for probe version 7 waits for the worker to report them.
-* An MP4 or MOV file direct-plays only after the server stores the file's probe version 7 outcome.
-* Each client selects the HLS fields of the payload through a type condition on `HlsStreamSession`.
-* An HEVC file tagged `hev1` plays over HLS on the Apple client, as a copy that the worker writes as `hvc1`.
-* A client that adds a sample entry must first play a real test file with it, so a new sample entry reaches direct play only after that check.
-* An old QuickTime file without an `ftyp` box is served as `video/mp4`.
-* Browsers differ in the files that they open.
-The web client declares `MATROSKA` for WebM, so a browser that opens WebM but refuses another Matroska file with the same codecs spends a format attempt on that file and falls back to HLS.
-* A library that reaches its files through soft links below the library folder keeps those items after its next scan, marked unreadable, and they no longer play.
-The ServerAdmin must mount the real folders instead, for example with a bind mount.
-* A ServerAdmin sees only the soft links that the latest walk skipped.
-A soft link removed since then leaves the list at the next scan.
-* A soft link placed above the library folder after the library is added fails every later library operation of that library with a soft-link reason, and the library stays `UNHEALTHY` until the ServerAdmin mounts the real folder.
-Its file records keep the availability that the last finished scan set, and playback answers `404 Not Found` for that library's files from the moment the soft link appears.
-* Adding a library that sits below a soft link fails until the ServerAdmin mounts the real folder.
+* On the Apple TV, a Matroska file keeps playing over HLS, because AVPlayer does not open Matroska.
+* On a player that cannot select an audio track, the first audio switch pauses the video while HLS starts.
+* A revoked viewer keeps an open response, which an open-ended range can fill with the rest of the file.
 
 == Rejected Alternatives
 
-* Keeping every stream on FFmpeg with no direct play makes every seek wait for a producer, even for a file that the player opens as it is.
-* Measuring on each TV before direct play merges would hold direct play back until the TVs are free for testing.
-The measurements after the epic can still turn off direct play on a TV.
-* Direct play in Auto as well as in Original would give up Auto's adaptive quality, because a direct-played file plays only at the file's own bitrate.
-* Direct play on the Apple TV only, without iOS, would leave out a client that runs the same Apple code.
-* libmpv as the main engine on every client has no adaptive quality against Streamarr's HLS.
-libmpv also loses HDR and audio features on both TVs (<<evidence-libmpv>>).
-* Native players on the TVs with a tuned Shaka Player 5.2.12 on the web did worse than hls.js in the simulation.
-Tuned Shaka Player rebuffered in 18 of 18 sessions in which the link dropped at a seek, against 0 of 18 for hls.js.
-With Shaka Player, Firefox froze on 8 of 23 audio switches.
-* Switching Safari to its native HLS player wherever Safari can play the stream would slow start and seek.
-The simulation ran on a Mac with 3 s segments and 480p listed first, and reports medians of 3 runs.
-Safari's native player started in 1.25 s and sought in 3.9 s.
-hls.js in WebKit started in 1.00 s and sought in 2.5 s.
-The only feature found that the native player has and hls.js lacks is AirPlay.
-The ManagedMediaSource alternate source restores AirPlay with hls.js.
-* hls.js in Safari without AirPlay would take AirPlay away from Safari viewers.
-* MoQ transport would replace HLS.
-Streamarr instead keeps HLS and combines what works in MoQ with HLS, to offset the problems that testing found.
-* Delivering media while an encoder is still producing that media is not worth exploring.
-* Covering only the selected audio, and having each client start that track itself, would make every client override its player's own track choice.
-A switch to another track inside the file could still reach a track that no capability entry covers.
-* Covering only the selected audio and accepting a mismatch would let the player start or switch to a track that it cannot play.
-The viewer could then hear nothing.
-* Playing every file with several audio tracks over HLS from the start on a player that cannot select an audio track would spend a worker copy on every such file, although the chosen audio track is often the file's first audio track.
-* Capping each ranged response at a fixed size would make the player ask again, and each new request would pass the check.
-A request without a `Range` header would still receive the whole file.
-* Checking the authority again while a response streams, and closing the connection when the authority ends, would stop a revoked viewer within seconds.
-That check would run on a timer for every open response, and the server would have to write each response itself instead of serving a file range.
-Direct play instead treats each request as a file download, which the check at its start governs.
-* Adding the sample entry in a later probe version 8 would re-scan every library a second time.
-* Adding no sample-entry fact would keep every Dolby Vision profile 8.2 or profile 9 file in MP4 or MOV off direct play, against streamarr/streamarr-server#395.
-The server would also offer an HEVC file tagged `hev1` unchecked, so a player that refuses `hev1` would spend a format attempt and start a second time.
-* One `MP4` value for MP4, M4V and MOV would stretch the word past its usual meaning, and a MOV file would not get its exact `Content-Type`.
-* Reading MP4 or MOV from the file extension would give a renamed file the wrong source container.
-* A `delivery` field beside a nullable `transcodeMode` would make null mean direct play.
-* A union of the two payload types would share no fields, so every client would select the `id` and the `streamUrl` once for each delivery.
-* Leaving the sample entries out of the declaration, and letting the Apple client report a black picture as a format error, costs every `hev1` file a second start.
-* Requiring sample entries on an entry that lists only Matroska would force a WebM-only entry, such as VP8, to name an MP4 sample entry that its player never opens.
-* Withholding MP4 and MOV from the HEVC entry until the declaration lists sample entries would keep every HEVC MP4 or MOV file off direct play.
-* An optional list of sample entries would let a client that omits it accept every sample entry, including those its player refuses.
-* Separate values for M4V and 3GP would name files that every client opens as MP4.
-* Resolving a file's real path, checking that the path lies under the media root and then opening the file by name leaves a window in which a swapped component defeats the check.
-* Following only the soft links whose targets lie under the media root has the same window, because a link's target can change after the check.
-* Recording each skipped soft link in the scan's item results would put an entry with no media file and no step among the outcomes of steps.
-* Skipping soft links without storing them, as a walk that never descends into a soft-linked folder does, leaves the ServerAdmin no way to see why a title is missing.
-* Leaving out the soft links whose names the ignore rules drop would hide a linked subtitle file.
-* Adding a library below a soft link and scanning it normally would list items that never play.
-* Counting a file without an `ftyp` box as MOV would follow some old QuickTime files but contradict ISO/IEC 14496-12, which reads such a file as `mp41`.
-
-== Evidence
-
-Streamarr has not yet measured direct play on either TV.
-The measurements that <<decision-tv-measurements>> runs after the epic closes measure direct play on each TV.
-
-[[evidence-start-and-seek]]
-=== Start and seek
-
-* libmpv direct-played an MP4 file from a server that supports byte-range requests.
-The file held H.264 High 1080p30 video at about 3.0 Mb/s and stereo AAC audio.
-The link was shaped to 25 Mb/s with 20 ms of latency.
-The test ran 5 times on an M1 Max Mac.
-libmpv started in 0.46 s and completed a far seek in 0.43 s.
-* For comparison, the same libmpv played Streamarr's HLS with three settings tuned for Streamarr's HLS.
-The comparison ran 3 times.
-libmpv started in 0.96 s and completed a far seek in 2.44 s.
-That comparison ran against a simulated server.
-The simulated server released each media segment when a measured encode at libx264's `faster` preset would produce the segment.
-The simulated server used 3 s segments and listed 480p first.
-* Against the same simulated server, hls.js in Chromium started in 1.00 s and completed a far seek in 2.03 s.
-AVPlayer started in 1.18 s and completed a far seek in 2.15 s.
-* These numbers matter because a direct-played seek waits for no producer.
-
-[[evidence-coverage]]
-=== Coverage on the Apple TV
-
-* AVFoundation opens the QuickTime and MPEG-4 file types that Apple's `AVFileType` lists, such as MOV, MP4 and M4V.
-That list holds no Matroska type.
-* A file direct-plays on AVPlayer only when it is MP4 or MOV, carries video that AVPlayer decodes, such as H.264 or HEVC, and carries an audio track that AVPlayer plays.
-Codec-profile limits narrow that further, such as AVPlayer's lack of support for 10-bit H.264.
-* A Matroska file whose codecs AVPlayer plays keeps playing over HLS as a stream copy.
-Remux-to-play, which this decision defers, would reach those files.
-* In the tvOS 27.0 simulator, AVPlayer reported an MP4 or MOV file whose HEVC sample entry is `hev1` ready, played its sound and showed no picture, with no error (https://github.com/streamarr/streamarr-apple/pull/138[streamarr/streamarr-apple#138]).
-The same file tagged `hvc1` played its picture and its sound.
-
-[[evidence-forced-tracks]]
-=== Forced image tracks
-
-* The forced-track rule takes a file off direct play only while the server burns in the file's forced image track.
-That happens only while subtitles are off and the file holds a forced image track in the selected audio's language (ADR 0043).
-
-[[evidence-libmpv]]
-=== libmpv
-
-* Against Streamarr's HLS, stock libmpv has no adaptive quality.
-* When libmpv opened the stream, libmpv probed all four variants.
-The probing cost 7 producer restarts and a 3.27 s start.
-hls.js started in 1.00 s, and AVPlayer started in 1.18 s.
-These measurements ran 5 times against the simulated server at `faster`.
-* libmpv placed the playhead up to one segment past the target of each seek.
-* libmpv skipped a media segment when the server answered `503`.
-* libmpv never recovered from a connection reset in the middle of a segment.
-* On tvOS, libmpv has no HDR or Dolby Vision output, no Atmos and no picture in picture without a large private patch set.
-* On the SHIELD TV Pro, stock libmpv loses HDR and the SHIELD's upscaling.
-On the SHIELD TV Pro, stock libmpv also cannot pass E-AC-3 and TrueHD audio through to an audio receiver.
+* Every stream through FFmpeg: every seek waits for a producer.
+* Direct play in Auto: Auto would lose adaptive quality.
+* Coverage of the selected audio only: the player could switch to an unplayable track.
+* A second authority check during a response: every open response would need a timer.
+* MP4 or MOV from the file extension: a renamed file gets the wrong source container.
+* A `delivery` field beside a nullable `transcodeMode`: null would mean direct play.
+* Media over QUIC in place of HLS: Streamarr keeps HLS.
+* Delivery of media that an encoder still produces: not worth exploring.
+* Measurement on each TV before merge: direct play would wait for free TVs.
 
 == References
 
-* https://github.com/streamarr/streamarr-server/issues/495[streamarr/streamarr-server#495] tracks platform players, waiting states and direct play.
-* https://github.com/streamarr/streamarr-server/issues/59[streamarr/streamarr-server#59] adds direct play to the server and to the Apple client on the Apple TV and iOS.
-* https://github.com/streamarr/streamarr-android/issues/2[streamarr/streamarr-android#2] adds direct play to the Android TV client.
-* https://github.com/streamarr/streamarr-android/issues/1[streamarr/streamarr-android#1] builds the Android TV client on Media3 ExoPlayer and OkHttp.
-* https://github.com/streamarr/streamarr-web/issues/85[streamarr/streamarr-web#85] adds the hold-aware controller and AirPlay to the web client.
-* https://github.com/streamarr/streamarr-apple/issues/60[streamarr/streamarr-apple#60] starts tvOS in Original.
-* https://github.com/streamarr/streamarr-server/issues/395[streamarr/streamarr-server#395] adds typed client capability declarations.
-* https://github.com/streamarr/streamarr-server/issues/401[streamarr/streamarr-server#401] adds the playback session's format-attempt budget.
-* https://github.com/streamarr/streamarr-server/issues/507[streamarr/streamarr-server#507] adds the preparing-or-ready events.
-* https://github.com/streamarr/streamarr-server/issues/506[streamarr/streamarr-server#506] burns in an image subtitle when the viewer selects one, and adds subtitle selection.
-* link:0007-transcode-first-with-smart-remux.adoc[ADR 0007: Transcode-First With Smart Remux]
-* link:0013-stream-decision-architecture.adoc[ADR 0013: Stream Decision Architecture]
-* link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers]
-* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019: Recoverable Just-In-Time HLS Segment Delivery]
-* link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032: Media File Probe Results Are Persisted and Playback Reads Them]
-* link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043: Audio Tracks and Text Subtitles Are HLS Renditions, so Switching Them Never Restarts the Video]
-* link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049: A Client Capability Declaration Lists Capability Entries, and an Output Fits Only When One Capability Entry Accepts the Whole Output]
-* link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052: A Failed HLS Copy Falls Back to an Encode, and Original Changes to Auto Whenever It Must Encode]
-* https://developer.apple.com/documentation/avfoundation/avfiletype[Apple: `AVFileType`]
-* https://www.rfc-editor.org/rfc/rfc9110#name-range-requests[RFC 9110, section 14: Range Requests]
-* https://www.rfc-editor.org/rfc/rfc8216[RFC 8216: HTTP Live Streaming]
-* https://developer.mozilla.org/en-US/docs/Web/API/ManagedMediaSource[MDN: ManagedMediaSource]
-* https://datatracker.ietf.org/wg/moq/about/[IETF Media over QUIC working group]
+* link:0102-each-client-plays-through-its-platforms-own-player.adoc[ADR 0102]
+* https://github.com/streamarr/streamarr-server/issues/59[streamarr/streamarr-server#59]
+* https://github.com/streamarr/streamarr-server/issues/401[streamarr/streamarr-server#401]
+* https://github.com/streamarr/streamarr-server/issues/495[streamarr/streamarr-server#495]
+* https://github.com/streamarr/streamarr-server/issues/506[streamarr/streamarr-server#506]
+* https://github.com/streamarr/streamarr-android/issues/2[streamarr/streamarr-android#2]
+* https://github.com/streamarr/streamarr-apple/pull/138[streamarr/streamarr-apple#138]: the `hev1` black picture

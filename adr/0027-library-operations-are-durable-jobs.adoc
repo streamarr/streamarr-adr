@@ -6,15 +6,18 @@ Accepted
 
 == Context
 
-link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] fixes the contract of the mutations that start library work and leaves the execution protocol to this ADR.
+link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] defines the contract for mutations that start library work.
+This ADR defines how library work runs.
 
-Library work used to run on bare virtual threads, and in-memory sets decided whether a library was busy.
+Library work used to run on bare virtual threads.
+In-memory sets tracked whether a library was busy.
 At startup, a crash-recovery service marked every busy library `UNHEALTHY`.
 A restart therefore discarded the work and reported a failure that nobody caused.
 
-https://github.com/streamarr/streamarr-server/issues/418[streamarr/streamarr-server#418] keeps a scan busy until every required result is recorded, so a first scan can run for hours.
+https://github.com/streamarr/streamarr-server/issues/418[streamarr/streamarr-server#418] keeps a scan busy until Streamarr records every required result.
+A first scan can therefore run for hours.
 link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038] adds a third kind of library operation, the removal of items with missing files.
-ADR 0038 also needs every kind to stop on request and scans to run on a schedule.
+ADR 0038 also requires every library operation to stop on request and scans to run on a schedule.
 
 Probes and artwork steps already run as durable db-scheduler work.
 db-scheduler cannot group scheduled tasks under one job or report when a group has finished.
@@ -29,25 +32,28 @@ image::diagrams/0027-library-operation-lifecycle.png[The lifecycle of one librar
 
 *Storing.*
 A library has at most one library operation.
-The mutation that requests an operation stores the operation, marks the library busy and schedules one scheduled task, all in one transaction.
+In one transaction, the mutation that requests an operation stores the operation, marks the library busy and schedules one scheduled task.
 An operation therefore never exists without its scheduled task.
-A busy library refuses every request for library work with `LibraryBusyError`, even an identical or a stronger request.
+Streamarr rejects every request for work on a busy library with `LibraryBusyError`, even an identical or stronger request.
 Streamarr never queues library work.
 
 *Running.*
-A scheduler dedicated to library operations runs the scheduled task, so an execution that waits never holds the threads that run probes and artwork.
+A scheduler dedicated to library operations runs the scheduled task.
+An execution that waits therefore never holds probe or artwork threads.
 Every execution starts from the beginning and skips completed work by the normal rules.
 Streamarr keeps no checkpoints.
 
 Each execution that does not complete a stored stop first runs ADR 0038's library folder check, because the folder can change between executions.
-A failed check ends the operation as failed, and the library turns `UNHEALTHY` with the check's reason.
+If the check fails, the operation fails.
+The library becomes `UNHEALTHY` with the check's reason.
 
 Tasks run in memory.
 A scan or a refresh admits each task through link:0041-scans-and-refreshes-admit-tasks-through-an-adaptive-limit.adoc[ADR 0041]'s adaptive limit.
 Each task records its outcome in its own transaction.
-The transaction that adds, removes or renames a movie or series also changes the library's letter index, so no finishing step recalculates the letter index.
+The transaction that adds, removes or renames a movie or series also changes the library's letter index.
+No finishing step therefore recalculates the letter index.
 A recorded task failure does not fail the operation.
-An unexpected failure, or an outcome that Streamarr cannot record, fails the operation.
+The operation fails if an unexpected failure occurs or Streamarr cannot record an outcome.
 
 *Waiting.*
 Subject-keyed steps, such as probes and artwork, do not belong to the operation.
@@ -59,18 +65,20 @@ Scans and refreshes wait for primary artwork results that carry the operation's 
 An operation never waits for person or company artwork.
 
 *Ending.*
-An operation finishes when every result that its tasks require is recorded.
+An operation finishes when Streamarr records every result its tasks require.
 The finishing steps then run in a fixed order.
-Each finishing step is keyed by the operation's id and is idempotent, so a restart can run the step again.
+Each finishing step is keyed by the operation's id and is idempotent.
+After a restart, Streamarr can therefore run the step again.
 One transaction sets the library's final status and deletes the operation.
-The final status is `HEALTHY` for a finished operation, the prior status for a stopped one and `UNHEALTHY` for a failed one.
-A finished operation therefore marks `HEALTHY` only a library whose folder passed the check.
+The final status is `HEALTHY` for a finished operation, the prior status for a stopped one and `UNHEALTHY` for a failed operation.
+A finished operation therefore marks a library `HEALTHY` only if the library's folder passed the check.
 
 *Stopping.*
 After a stop, the operation admits no new tasks and lets admitted tasks finish their foreground steps.
-A stop never cancels running work, and a stop is not a rollback.
+A stop never cancels running work or rolls back changes.
 The library shows `STOPPING` until the stop completes.
-Streamarr stores the stop with the operation, so an execution after a restart completes the stored stop.
+Streamarr stores the stop with the operation.
+An execution after a restart therefore completes the stored stop.
 That execution admits no task and runs no folder check.
 A stopped operation skips the finishing steps it has not started and restores the library's prior status.
 
@@ -81,8 +89,8 @@ Every library operation records its requester and keeps the requester across res
 
 *One active server.*
 Exactly one Streamarr server runs against a database at a time, as link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] requires.
-Deployments stop the old server before they start the new one.
-link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc[ADR 0072] decides how a shutdown interrupts an execution.
+Each deployment stops the old server before starting the new server.
+link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc[ADR 0072] defines how a shutdown interrupts an execution.
 
 Explicitly deferred:
 
@@ -95,16 +103,19 @@ Explicitly deferred:
 * After a crash, a library stays busy until db-scheduler finds the lost scheduled task dead.
 * Scheduled scans read every library's storage, even when nothing changed.
 * A refresh after a ServerAdmin fixes the folder marks the library `HEALTHY` without a full scan.
-* A refresh checks the folder only at its start, so a share that unmounts during the refresh shows up at the next operation.
+* A refresh checks the folder only at the start.
+If a share unmounts during the refresh, Streamarr detects the unmounted share at the next operation.
 
 == Rejected Alternatives
 
-* Per-task request rows now — the operation's id on each request tells which results the operation waits on.
-* A workflow engine beside db-scheduler — a second durable engine, and callers could not share a subject-keyed step.
-* Queueing or upgrading operations — a queue needs its own durable state, and an upgrade refreshes some titles twice.
+* Per-task request rows now — the operation's id on each request identifies the results the operation requires.
+* A workflow engine beside db-scheduler — Streamarr would need a second durable engine.
+Callers could not share a subject-keyed step.
+* Queueing or upgrading operations — a queue needs its own durable state.
+Upgrading an operation refreshes some titles twice.
 * Checkpoints — files change between executions, and a fresh walk reads the current state.
 * Canceling on a stop — canceling breaks pooled connections and leaves items half done.
-* Proving completion by the operation's start time — artwork requested earlier can finish later.
+* Using the operation's start time to prove that work finished — artwork requested earlier can finish later.
 
 == References
 

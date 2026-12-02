@@ -98,6 +98,7 @@ None at present.
 - [ADR 0071: A Share Invitation Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-invitation-names-its-household-by-a-single-use-share-code.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
+- [ADR 0085: The Player Adapts Quality across the Quality Ladder, and a Connection Hint Only Advises the Server](adr/0085-the-player-adapts-quality-and-a-connection-hint-only-advises.adoc)
 - [ADR 0086: Encodes Keep the Source's HDR Range or 10 Bits With Client, Viewer and Worker Support](adr/0086-an-encode-keeps-the-sources-hdr-range-or-10-bits-when-allowed.adoc)
 - [ADR 0087: A Source That Names No Matrix Is Read as BT.709 or BT.601 by Its Picture Size, and an H.264 Copy Names That Matrix](adr/0087-a-source-that-names-no-matrix-is-read-by-its-picture-size.adoc)
 - [ADR 0088: Each Playback Session Keeps Typed Decision Reasons That Viewers and ServerAdmins See, and a Viewer Can Share a Playback Report](adr/0088-playback-sessions-keep-typed-decision-reasons-and-viewers-share-playback-reports.adoc)

@@ -429,7 +429,7 @@ A decoder that starts at the keyframe has not received those earlier pictures, s
 _Avoid_: RASL picture (one HEVC kind of leading picture), B-frame (not every B picture is a leading picture)
 
 **Direct play**:
-The delivery in which the server sends the source file itself, and the player reads it with HTTP byte-range requests. Only Original direct-plays, and only a file whose source container, video stream, audio tracks and any selected subtitle the client capability declaration covers. A direct-play stream session starts no job attempt (ADR 0045). A player that cannot select an audio track inside the file, such as Chromium's or Firefox's, direct-plays a file only when the chosen audio track is the file's first audio track; when the viewer switches to another track, the client moves to HLS at the viewer's position (ADR 0043).
+The delivery in which the server sends the source file itself, and the player reads it with HTTP byte-range requests. Only Original direct-plays, and only a file whose source container, video stream, audio tracks and any selected subtitle the client capability declaration covers. A direct-play stream session starts no job attempt (ADR 0045). A player that cannot select an audio track inside the file, such as Chromium's or Firefox's, direct-plays a file only when the chosen audio track is the file's first audio track; when the viewer switches to another track, the client moves to HLS at the viewer's position (ADR 0045).
 _Avoid_: direct stream, passthrough, stream copy (an HLS delivery)
 
 **Sample entry**:

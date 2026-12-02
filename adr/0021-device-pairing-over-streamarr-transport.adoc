@@ -6,7 +6,7 @@ Accepted
 
 == Context
 
-link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016] requires the same security for limited-input devices.
+link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016] does not lower the security bar for limited-input devices.
 A TV should not ask a person to type an Account password with a remote control.
 Instead of signing in, limited-input clients pair as ADR 0016 requires.
 
@@ -14,23 +14,23 @@ This ADR settles how a client pairs.
 The TV starts pairing.
 A person continues on the web.
 The TV asks the server for a code and shows the code.
-Already signed in on another device, the person enters the code and approves the TV.
+On a signed-in device, the person enters the code and approves the TV.
 The password never reaches the TV.
 
-RFC 8628, the OAuth device authorization grant, describes this interaction.
-Every other Streamarr endpoint that takes a request body takes JSON.
+RFC 8628, the OAuth device authorization grant, describes device pairing.
+Outside pairing, Streamarr request bodies are JSON.
 Streamarr issues tokens only to its own clients.
 
 == Decision
 
-Streamarr pairs devices using RFC 8628 semantics over its own transport.
+Streamarr pairs devices with RFC 8628 semantics over Streamarr's own transport.
 
 image::diagrams/0021-pairing-sequence.png[The TV requests a code, a signed-in person approves the user code on the web, and only the TV's winning poll receives the session]
 
 The TV polls with the pairing grant's device code.
 A person reads and types the grant's user code.
 The server controls the polling interval.
-The server returns one of four RFC 8628 states for unsuccessful polls: authorization pending, slow down, expired token or access denied.
+The server returns one of the four RFC 8628 states for unsuccessful polls: authorization pending, slow down, expired token or access denied.
 
 The transport is Streamarr JSON over REST.
 The server returns lowercase RFC 8628 error codes in the usual error envelope.
@@ -38,90 +38,89 @@ Pairing is therefore not a wire-compatible OAuth grant.
 Requests carry no client identifier, scope or grant type.
 Streamarr returns its ordinary token response when polls succeed.
 RFC 8628 defines no API behind the verification page.
-RFC 8628 does not cover the web page's lookup and decision endpoints.
-The endpoints follow the server's conventions.
+The verification page calls lookup and decision endpoints that follow the server's own conventions.
 
 The device code is a secret polling credential that no person sees.
 The server stores only the device code's digest.
 The user code is a display handle, not a secret.
-The web client finds grants by codes people type.
+The web lookup must find a grant by the code a person typed.
 The server therefore stores user codes as normalized plaintext.
-Single use, a short lifetime and a guessing budget protect the user code, not entropy alone.
+Entropy alone cannot protect user codes.
+User codes therefore work once, expire soon and have a guessing budget.
 
-For every unsuccessful poll, including access denied, the server returns HTTP 400, never 401 or 403.
+Unsuccessful poll responses use HTTP 400 even for access denied and never use 401 or 403.
 A generic networking layer refreshes tokens or signs out the client on 401 and 403.
 Pairing states are not authentication failures.
-The server normally returns authorization pending for almost every poll.
+The server returns authorization pending to almost every poll.
 
 A person approves the pairing grant in Streamarr-web.
-The server only records the approved state, approving Account and chosen Household.
+The server records only the person's Account, chosen Household and approved state.
 The session does not exist until a poll succeeds.
 The server consumes the grant in one row-locked transaction.
 The server therefore creates the session for exactly one concurrent poll.
 A pairing grant is pending, approved, consumed or denied.
 The server checks the grant's expiry time instead of storing an expired state.
 
-The server creates the Device registration and an Account session for the winning poll.
+The server creates the Device registration and Account session when a poll succeeds.
 The server binds the session to the Device registration and the registration's Household.
 The TV selects a Profile afterward, as link:0024-identity-authority-by-relationship.adoc[ADR 0024] describes.
 A Household with no selectable Profiles is a valid state.
 The client shows guidance, not an authentication failure.
 
-The server needs an absolute canonical base URL to issue codes.
 A container knows only its internal address.
-Without that base URL, the server reports pairing as disabled and refuses new codes.
-People can finish pairing with previously issued codes even when the configuration changes.
+The server therefore needs an absolute canonical base URL to issue codes.
+Without that URL, the server reports pairing disabled and issues no new codes.
+Issued codes still work after a configuration change.
 The server allows insecure HTTP only under a development or test profile.
 The server guarantees that the verification address it advertises is HTTPS in production.
-TLS can end at a reverse proxy.
+TLS can end at a reverse proxy before requests reach the server.
 Client and deployment tests therefore prove that clients request codes and poll over TLS.
 
-Authentication endpoints and streaming endpoints never redirect.
-Deployments must not rewrite these endpoint paths.
-Clients refuse redirects for requests that carry credentials.
+Clients refuse a redirect on a request that carries credentials.
+Authentication and streaming endpoints therefore never redirect, and deployments must not rewrite these endpoints' paths.
 
-The web client owns the linking page, from code entry to the guidance back to the TV.
-Pairing is incomplete for people until a cross-project system test covers the linking-page flow.
+The web client owns the linking page.
+The page accepts codes and directs people back to the TV.
+Pairing is incomplete until a cross-project system test covers the linking-page flow.
 
 Behind a reverse proxy, every client shares one address.
 No limit therefore uses the client address.
 The server applies three limits.
 
-* A global cap on outstanding codes, whose rejection tells the client when the oldest code expires.
-* The per-code poll gate opens when the server issues the code.
-  The first poll is never early.
-* Each Account has one guessing budget for both lookup and decision.
-  Lookup already reveals whether a code exists.
+* The server caps outstanding codes globally.
+  The server rejects excess requests and returns the oldest code's expiry time.
+* A per-code poll gate allows the first poll immediately after the server issues the code.
+* Lookup already reveals whether a code exists.
+  Each Account therefore has one guessing budget for both lookup and decision.
 
 link:0028-credential-attempts-are-journaled-and-throttled-in-postgresql.adoc[ADR 0028] and link:0030-credential-budgets-use-shared-time-and-explicit-success-reset.adoc[ADR 0030] define how the server journals and enforces the guessing budget.
 
-Explicitly deferred:
+Streamarr explicitly defers work to:
 
-* Require the approving session's MFA factors before approving pairing.
-* Add QR codes and deep links that carry the user code.
-* Authenticate the server's identity.
-* Support email or magic-link pairing.
+* require MFA factors from a person's session before the person approves pairing.
+* add QR codes and deep links that carry the user code.
+* authenticate the server's identity.
+* support email or magic-link pairing.
 
 == Consequences
 
 * A TV never handles an Account password.
 * A stolen user code is worth nothing without a signed-in person who approves the code.
-* The server stores no raw refresh token for the TV to retrieve.
+* The server never stores a raw refresh token at rest.
   ADR 0016's digest-at-rest rule therefore holds.
-* The server cannot resend a lost success response.
-  The TV requests a new code.
-* Anyone who can request codes can fill the outstanding-code cap and briefly block other people from pairing.
-  The short code lifetime bounds that delay.
-  Streamarr accepts that delay because the server cannot block individual clients by address behind a proxy.
+* The server cannot resend a lost success response, so the TV requests a new code.
+* Anyone who can request codes can fill the outstanding-code cap and briefly block others from pairing.
+  The codes' short lifetime bounds that delay.
+  Streamarr accepts that delay because the server cannot block clients by address behind a proxy.
 
 == Rejected Alternatives
 
-* GraphQL mutations for pairing — link:0002-graphql-over-rest.adoc[ADR 0002] already exempts token issuance. A TV polls before the TV has any session.
-* RFC form encoding — every other Streamarr endpoint that takes a request body takes JSON.
-* Spring Security one-time-token login — the flow is heavier than a pending grant and a poll. The flow is designed to deliver email.
+* GraphQL mutations for pairing — link:0002-graphql-over-rest.adoc[ADR 0002] already lets REST endpoints issue tokens. A TV polls before the TV has any session.
+* RFC 8628's URL-encoded forms — Streamarr's other request bodies are JSON.
+* Spring Security one-time-token login — the flow is heavier than a pending grant and a poll. The flow sends its token by email.
 * Creating the session when a person approves pairing — the server would store a raw refresh token until the TV retrieves the token.
 * A full OAuth authorization server — Streamarr needs no client registration, consent or discovery.
-* Digesting the user code — the web client must find a grant by the code a person typed.
+* Digesting the user code — the web lookup must find a grant by the code a person typed.
 * A relative verification address — clients would have to guess the server's origin.
 
 == References

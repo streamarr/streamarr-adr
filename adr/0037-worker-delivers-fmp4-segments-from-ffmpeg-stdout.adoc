@@ -7,19 +7,21 @@ Accepted
 == Context
 
 The worker (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]) runs FFmpeg under `ProcessBuilder` (link:0004-processbuilder-over-jni.adoc[ADR 0004]) and uploads each segment in a call of its own, `UploadSegment`.
-FFmpeg's HLS muxer wrote files into a directory without signaling complete segments, so the worker polled for renames and exits.
+FFmpeg's HLS muxer signaled no complete segments, so the worker polled its directory for renames and exits.
 In https://github.com/streamarr/streamarr-transcode-worker/issues/36[streamarr/streamarr-transcode-worker#36], FFmpeg renamed the last file and exited between the worker's two reads, so a successful job attempt failed.
 In https://github.com/streamarr/streamarr-transcode-worker/pull/38[streamarr/streamarr-transcode-worker#38], FFmpeg flushed a final segment after a stop, and the worker uploaded it after `JobAttemptStopped`.
 The muxer measures cuts from each run's first packet, so replacement attempts could cut differently.
-Standard output carries ordered FFmpeg fragments, ends after the last byte and blocks FFmpeg when reading falls behind.
+FFmpeg's standard output delivers fragments in order and ends after the last byte.
+The pipe blocks FFmpeg while the worker falls behind.
 Apple's HLS specification requires fMP4 for HEVC, AV1, FLAC and ALAC.
 fMP4 keeps parameter sets only in the initialization segment, which another encoder backend can change.
 
 == Decision
 
 Each job attempt has one producer that owns FFmpeg's process, reads fragmented MP4 from standard output and observes exit.
-The worker uses no HLS muxer, segment files, output directory or directory polling.
-The producer imports no gRPC types; a delivery adapter uploads its segments.
+The worker uses no HLS muxer, segment files or output directory.
+The producer imports no gRPC types.
+A delivery adapter uploads the producer's segments.
 
 image::diagrams/0037-standard-output-producer.png["FFmpeg's standard output feeds one producer, which parses boxes, groups samples on the segment list and writes one moof and one mdat per segment, then uploads each closed segment once; the old HLS muxer path through an HLS output directory and a poll is crossed out"]
 
@@ -29,7 +31,7 @@ The worker, not FFmpeg's muxer, cuts media segments on the stream session's segm
 Segment N's video opens at the first keyframe at or after segment N's start, even inside a fragment.
 The keyframe must lie within N's interval.
 If a keyframe skips a segment number, the producer delivers closed segments, then fails the attempt with `SKIPPED_SEGMENT_NUMBER`.
-The producer assigns audio samples to intervals containing their presentation times, regardless of fragment.
+The producer assigns audio samples to intervals solely by presentation time.
 The producer drops and counts audio that arrives after its segment closes.
 The producer does not yet drop that audio, and fails the attempt instead.
 The producer discards preroll before the attempt's first segment, except the audio lead of link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055].
@@ -39,9 +41,9 @@ The producer rebuilds copied samples' durations and decode times from sample cou
 The producer rebuilds each segment as one `moof` followed by one `mdat`.
 The worker contract fixes that layout so the server computes segment framing (link:0054-workers-measure-each-stream-bitrate-and-a-copy-advertises-its-measured-peak.adoc[ADR 0054]).
 The worker changes the initialization segment only to remove `hvc1` SEI arrays and as the video output contract requires (link:0036-video-contracts-share-vocabulary-and-dynamic-range-facts.adoc[ADR 0036]).
-The producer fails attempts on segments exceeding the segment cap, truncated output or encoded video samples shorter than half a frame at the output frame rate.
+The producer fails attempts if segments exceed the segment cap, output is truncated or encoded video samples last under half a frame at the output frame rate.
 The producer uploads each closed segment once.
-Each producer holds up to two segment caps of output, then stops reading so the pipe blocks FFmpeg.
+Each producer holds up to two segment caps of output, then stops reading.
 The server has advertised every segment, so the worker never skips or drops a fragment.
 
 The worker queues uploads beyond the server's per-worker upload limit in arrival order.
@@ -49,25 +51,24 @@ A segment refused at that limit joins the queue again.
 A refusal at the server's fleet-wide limits fails the job attempt.
 The worker admits attempts only when memory budgets fit expected output and expected FFmpeg memory.
 The worker does not yet budget FFmpeg memory.
-Otherwise, the worker refuses before starting FFmpeg and tells the server another worker may start the job.
+Otherwise, the worker refuses the attempt before starting FFmpeg and tells the server that another worker may start the job.
 
 An active attempt that reaches the end of output completes only after the pipe ends on a box boundary, FFmpeg exits with status 0 and the server acknowledges every closed segment.
 link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064] decides a planned completion at an advertised end.
 A stop is final.
 The producer records the stop, writes `q` to FFmpeg, cancels uploads, drains the pipe and discards output.
 The worker sends `JobAttemptStopped` after FFmpeg exits.
-The worker settles each outcome once.
-No uploads follow.
+The worker settles each outcome once and uploads nothing afterward.
 Three waits bound attempts.
-The encoder-stall watchdog counts output and FFmpeg's reads when audio has its own input.
+The encoder-stall watchdog counts output and, when audio has its own input, FFmpeg's reads.
 gRPC deadlines bound each upload.
 An exit wait follows the end of output.
 
 Every attempt of a variant writes a byte-identical initialization segment.
 The server rejects attempts whose initialization segment differs from the stored initialization segment.
 Replacement attempts use the encoder backend that wrote the stored initialization segment.
-Hardware encoder backends join one at a time after three checks.
-Recordings must establish a keyframe-verified encoder (link:0093-every-variant-of-a-stream-session-shares-one-segment-list-on-one-media-timeline.adoc[ADR 0093]).
+The worker adds hardware encoder backends one at a time after three checks.
+Recordings must show the backend's encoders are keyframe-verified (link:0093-every-variant-of-a-stream-session-shares-one-segment-list-on-one-media-timeline.adoc[ADR 0093]).
 Identical encoder settings must produce byte-identical initialization segments.
 Initialization segments must pass the worker's output check.
 VideoToolbox also needs a seek timing check and a second Mac writing identical parameter sets.
@@ -93,14 +94,14 @@ Explicitly deferred:
 One ordered channel removes the directory and exit race.
 Recorded fixtures prevent silent segment merges or splits during FFmpeg upgrades (link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029]).
 H.264 moves to fMP4, so junction audio gaps reach players as holes that MPEG-TS remuxing hid.
-Failed uploads fail attempts and trigger replacement attempts (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]).
+When an upload fails, the attempt fails and the server starts a replacement attempt (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]).
 
 == Rejected Alternatives
 
-* Poll the HLS directory or watch it with inotify — preserves two channels and their race.
+* Poll the HLS directory or watch it with inotify — keeps two racing channels.
 * Run a loopback HTTP server in the worker — lacks delivery guarantees and takes the health-check port (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
 * FFmpeg `PUT` to the server — adds transport beside gRPC without per-segment retry.
-* Let the server read shared storage — moves the race onto the server and network filesystem.
+* Let the server read shared storage — moves the race to a network filesystem.
 * Concatenate FFmpeg's fragments — Firefox treats each `moof` as a media segment and drops video after audio jumps.
 * Keep MPEG-TS behind a capability flag — keeps a second path that no server request uses.
 

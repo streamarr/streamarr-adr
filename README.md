@@ -108,6 +108,7 @@ None at present.
 - [ADR 0094: A Stream Session Ends at Its Media End, and Encodes Hold the Picture and Pad the Audio Up to It](adr/0094-a-stream-session-ends-at-its-media-end-and-encodes-hold-the-picture-and-pad-the-audio-up-to-it.adoc)
 - [ADR 0095: An Encoded Attempt From a Later Segment Decodes From a Checked Source Keyframe](adr/0095-an-encoded-attempt-from-a-later-segment-decodes-from-a-checked-source-keyframe.adoc)
 - [ADR 0109: The Probe Chooses One Standard Output Frame Rate per File](adr/0109-the-probe-chooses-one-standard-output-frame-rate-per-file.adoc)
+- [ADR 0110: Encoded Attempts From Later Segments Decode in Hardware](adr/0110-encoded-attempts-from-later-segments-decode-in-hardware.adoc)
 
 ## Domain language
 

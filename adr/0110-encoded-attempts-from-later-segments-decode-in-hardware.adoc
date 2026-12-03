@@ -1,0 +1,65 @@
+= ADR 0110: Encoded Attempts From Later Segments Decode in Hardware
+
+== Status
+
+Accepted
+
+== Context
+
+An encoded attempt from a later segment starts reading at a checked source keyframe (link:0095-an-encoded-attempt-from-a-later-segment-decodes-from-a-checked-source-keyframe.adoc[ADR 0095]).
+Software decoding takes worker CPU that encoding could use.
+
+A keyframe's leading pictures follow the keyframe in decode order but precede the keyframe in presentation order.
+Leading pictures can reference pictures before the keyframe.
+A read that starts at the keyframe never decodes those earlier reference pictures.
+After a seek to an H.264 open-GOP keyframe, FFmpeg passes leading pictures to the hardware decoder.
+VideoToolbox can reject a leading picture and then reject later pictures until a keyframe without leading pictures arrives.
+When decoding starts at an HEVC keyframe, FFmpeg's HEVC decoder already skips the keyframe's undecodable leading pictures.
+The HEVC decoder also refuses pictures whose reference pictures are missing.
+At the start of a file, the leading-picture filter can drop pictures that the decoder could decode.
+
+VideoToolbox cannot decode MPEG-4 Part 2.
+NVDEC decodes MPEG-4 Part 2 B pictures incorrectly.
+The leading-picture filter never drops a packet in an AVI file.
+
+The worker's CI has neither an NVIDIA GPU nor VideoToolbox.
+When a hardware decoder fails to start, FFmpeg can decode in software and still exit with status 0.
+A passing test can therefore leave hardware decoding untested.
+
+== Decision
+
+A job attempt that encodes video from a later segment decodes in hardware through VideoToolbox on macOS or NVDEC on Linux.
+Apart from the Dolby Vision reshape on the GPU (link:0013-stream-decision-architecture.adoc[ADR 0013]), the worker does not yet decode these attempts in hardware (https://github.com/streamarr/streamarr-transcode-worker/issues/55[streamarr/streamarr-transcode-worker#55]).
+Before hardware decoding, a leading-picture filter drops leading pictures of the keyframe where reading starts.
+The worker skips that filter when NVDEC or VideoToolbox decodes an HEVC source, because FFmpeg's HEVC decoder already keeps undecodable leading pictures from reaching the hardware decoder.
+An attempt from segment 0 runs without the filter.
+The worker decodes in software when neither VideoToolbox nor NVDEC is available.
+The worker also decodes in software after its hardware encoder backend fails (link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044]).
+AVI sources and codecs the hardware decoder lacks or decodes incorrectly also require software decoding.
+The worker's HEVC exception test must run on real NVDEC hardware, and on VideoToolbox once the worker decodes seeks there, for every pinned FFmpeg upgrade (link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029]).
+A skipped hardware case does not pass.
+
+image::diagrams/0110-seek-hardware-decode.png["A keyframe's leading pictures follow the keyframe in decode order but come before it in presentation order. An encoded attempt from a later segment decodes in software when the worker has no VideoToolbox or NVDEC, its hardware encoder backend failed, the source is AVI, or the hardware decoder lacks the codec or decodes it incorrectly. Otherwise an HEVC source goes to NVDEC or VideoToolbox without the filter, and any other codec passes the leading-picture filter first. An attempt from segment 0 runs without the filter. The worker does not yet decode these attempts in hardware, apart from the Dolby Vision reshape on the GPU. Every pinned FFmpeg upgrade reruns the HEVC exception test on a host with an NVIDIA GPU, and on an Apple silicon Mac once seeks decode there"]
+
+Explicitly deferred:
+
+* Decode in hardware on QSV and VAAPI (https://github.com/streamarr/streamarr-transcode-worker/issues/14[streamarr/streamarr-transcode-worker#14]).
+
+== Consequences
+
+Hardware decoding leaves more worker CPU for encoding.
+The source's codec family and the hardware decoder determine how the worker decodes.
+Every pinned FFmpeg upgrade needs local runs on a host with an NVIDIA GPU and an Apple silicon Mac (link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029]).
+Hardware and software decoders can produce slightly different pictures from the same source.
+Attempts that decode differently can therefore join with small picture differences.
+
+== Rejected Alternatives
+
+* Decode every seek in software — retains software decoding's CPU cost.
+
+== References
+
+* link:0013-stream-decision-architecture.adoc[ADR 0013], link:0029-pin-jellyfin-ffmpeg-releases.adoc[ADR 0029], link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044].
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037], link:0095-an-encoded-attempt-from-a-later-segment-decodes-from-a-checked-source-keyframe.adoc[ADR 0095].
+* https://github.com/streamarr/streamarr-transcode-worker/issues/55[streamarr/streamarr-transcode-worker#55] — hardware decode for seeks.
+* https://github.com/streamarr/streamarr-transcode-worker/pull/190[streamarr/streamarr-transcode-worker#190] — HEVC exception and test.

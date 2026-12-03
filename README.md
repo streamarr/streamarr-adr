@@ -100,7 +100,7 @@ None at present.
 - [ADR 0073: Native macOS Workers Run on Apple Silicon beside a Server on the Same Mac](adr/0073-native-macos-workers-run-on-apple-silicon-beside-a-server-on-the-same-mac.adoc)
 - [ADR 0074: Each Worker Grants a Separate Capacity for Each Kind of Probe Work, and Playback Probes Go First](adr/0074-workers-grant-probe-capacities-and-playback-probes-go-first.adoc)
 - [ADR 0075: Worker Contract Changes Stay Wire-Compatible, and the Server Dispatches a New Operation Only to Workers That Advertise It](adr/0075-worker-contract-changes-stay-wire-compatible.adoc)
-- [ADR 0076: The Worker Runs FFmpeg in a Kernel Sandbox Limited to the Media Root and Refuses Soft Links](adr/0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc)
+- [ADR 0076: The Worker Runs FFmpeg and ffprobe in a Kernel Sandbox Limited to the Media Root and Refuses Soft Links](adr/0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc)
 - [ADR 0077: The Worker Runs as a Spring Boot Application, and Actuator Probes Report Its Health](adr/0077-the-worker-runs-as-a-spring-boot-application-and-actuator-probes-report-its-health.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)

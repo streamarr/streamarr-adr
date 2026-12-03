@@ -1,0 +1,92 @@
+= ADR 0111: A Client That Needs IDR Keyframes Gets a Copy Only When Every Keyframe Is Known to Be IDR
+
+== Status
+
+Accepted
+
+== Context
+
+Firefox on macOS tells the web client that Firefox can play H.264 and HEVC.
+In an open GOP, a keyframe's leading pictures follow the keyframe in decode order and can reference pictures before the keyframe.
+Firefox on macOS fails when playback starts or seeks at a keyframe that starts an open GOP.
+
+* In H.264, such a keyframe is an I picture with a recovery point, and Firefox accepts the I picture as a keyframe.
+VideoToolbox then rejects the first leading picture, and playback ends with a decode error.
+* In HEVC, Firefox on macOS accepts only IDR pictures as keyframes.
+A copy whose keyframes are CRA pictures freezes without an error.
+Chrome, Safari, WebKit and AVPlayer on macOS played the same HEVC copies.
+
+Only an encode can turn a CRA picture or an I picture with a recovery point into an IDR picture.
+x265 writes open GOPs by default and x264 does not, so most x265 HEVC files have open GOPs.
+Streamarr's keyframe-verified encoders start every H.264 and HEVC media segment with an IDR picture (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+
+After a copy fails, the server falls back to an encode (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]), but the viewer sees the H.264 failure first.
+The web player reports no error for the HEVC freeze, so the player's stall limit ends playback.
+
+== Decision
+
+Streamarr copies wherever Streamarr knows that a copy plays, because a copy keeps the source's pictures and spends no encoder headroom.
+
+A video capability entry can carry an IDR keyframe requirement, which says that a copy needs an IDR picture at every keyframe (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049]).
+An entry without the requirement accepts any keyframe, so existing declarations keep their meaning.
+
+For an entry with the requirement, the server copies the video only when the keyframe fact says that every keyframe of the chosen video stream is an IDR picture (link:0013-stream-decision-architecture.adoc[ADR 0013]).
+Otherwise the server encodes the video.
+The rule covers H.264 and HEVC, in HLS copies and in direct play (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
+
+image::diagrams/0111-idr-keyframe-copy-decision.png["The web client in Firefox on macOS declares an H.264 or HEVC entry that needs an IDR picture at every keyframe. For that entry, the server copies when every keyframe is IDR. The server encodes when a keyframe is a CRA picture or an I picture with a recovery point, and when the keyframe fact is not recorded yet, because an unknown fact counts as false. Other browsers and the Apple client declare entries that say nothing about keyframes. Those entries accept any keyframe, so the server copies. The keyframe packet scan records the keyframe fact. The bitrate scan records the keyframe fact for a file that gets no keyframe packet scan. The rule covers every copy of H.264 and HEVC, both the HLS copy and direct play. The server never inspects the browser and chooses only from the declaration."]
+
+A new probe version adds the keyframe fact (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+Firefox decides from the bitstream which pictures are keyframes, whatever the file marks.
+So the fact is false when any H.264 picture other than an IDR picture carries a recovery point, or when any HEVC picture is a CRA or BLA picture.
+The fact covers the whole stream, because a file can switch to open GOPs partway through.
+The keyframe packet scan records the fact, and the bitrate scan records the fact for a file that gets no keyframe packet scan (link:0054-workers-measure-each-stream-bitrate-and-a-copy-advertises-its-measured-peak.adoc[ADR 0054]).
+Once the first playback session whose client declares the requirement starts, every H.264 or HEVC file without the fact gets a bitrate scan.
+The server moves the bitrate scan of a file that such a session plays ahead of every other bitrate scan.
+Until the keyframe packet scan or the bitrate scan records the fact, the fact counts as false.
+
+The server never inspects the browser and chooses only from the declaration.
+Feature detection cannot reveal the defect.
+So the web client recognizes Firefox on macOS from the user agent and declares the requirement for H.264 and HEVC.
+The web client already handles other known browser defects this way.
+Other browsers and the Apple client do not declare the requirement.
+
+Streamarr never prepends an IDR picture to a copy or drops leading pictures from a copy to avoid an encode.
+
+This decision adds no encoder headroom rule, because the server never refuses playback for a shortfall of encoder headroom (link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044]).
+When the server cannot make an encode that the client accepts, playback ends with ADR 0052's typed terminal error.
+
+The requirement prevents the known failures, and ADR 0052's fallback stays the safety net for unmeasured causes.
+A client may report a decode stall as a format error, so that the fallback also reaches a copy that freezes without an error.
+In a decode stall, the player shows no new picture for a bounded time, although the viewer has not paused and the media for the playhead has arrived.
+A stall before that media arrives stays a stream stall, because the server may still be producing the media.
+
+Explicitly deferred:
+
+* Firefox on Windows and Linux, which nobody has tested.
+
+== Consequences
+
+* Viewers in Firefox on macOS get more encodes, and starts and seeks at open-GOP keyframes stop failing.
+* Until the keyframe packet scan or the bitrate scan reads an H.264 or HEVC file, Firefox on macOS gets an encode of the file.
+* In Original, such an encode plays in Auto, and the client shows the caution symbol (ADR 0052).
+* Once a client declares the requirement, each H.264 or HEVC file without the fact gets one bitrate scan, including MP4 and MOV files.
+* A server whose clients never declare the requirement sends no bitrate scan just to record the fact.
+* A copy that freezes reaches an encode within seconds, instead of ending at the web player's stall limit.
+* Other clients keep their copies.
+* When Firefox fixes the defect, only the web client's declaration changes.
+
+== Rejected Alternatives
+
+* Rely on the fallback alone — the viewer sees the failure first, and the HEVC freeze reports no error.
+* Recognize the browser in the server — the server reads only declarations.
+* Prepend an IDR picture or drop leading pictures — the patch is fragile and cannot turn a CRA picture into an IDR picture.
+* Read only the first keyframes — a file can switch to open GOPs later.
+* Scan every file without the fact up front — workers would read files that no client may need.
+* Scan only the played files — Firefox on macOS would then get an encode at the first playback of every file.
+* Trust the file's encoder name — the name does not show whether the GOPs are open.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1014[streamarr/streamarr-server#1014] — the work and the measurements.
+* https://searchfox.org/mozilla-central/source/dom/media/mp4/MP4Demuxer.cpp[Firefox source: MP4Demuxer.cpp] — Firefox's keyframe rules.

@@ -25,10 +25,10 @@ Under ADR 0015, content visibility is a list filter, not a point decision.
 
 == Decision
 
-Cedar makes all point authorization decisions from a principal, action, resource and context.
+Cedar makes point authorization decisions from a principal, action, resource and context.
 Cedar sits behind the existing `AuthorizationService` facade.
 
-image::diagrams/0025-cedar-request-flow.png["A typed intent enters the facade, which builds the request from signed token facts and the PostgreSQL rows the action touches, asks Cedar in-process, denies the request on any error, and lets the PostgreSQL mutation commit only on an allow. Authentication, credential and principal-less ceremonies, and the content-visibility filter stay outside Cedar."]
+image::diagrams/0025-cedar-request-flow.png["A typed intent enters the facade, which builds the request from the facts the access token proves and current PostgreSQL state. Cedar decides in-process inside the mutation's transaction. The facade denies the request on any error and lets the PostgreSQL mutation commit only on an allow. Sign-in and credential steps, steps with no signed-in Account, the content-visibility filter and input validation stay outside Cedar."]
 
 *Cedar runs in-process.*
 The server embeds Cedar's library and uses no authorization service, sidecar or network hop.
@@ -46,44 +46,41 @@ Cedar policies implement ADR 0024's authority rules.
 One of those rules is a guardrail that denies device-bound sessions every administration action.
 
 *The facade alone builds each request.*
-The facade assembles entities only from facts signed into the access token and current rows the action touches.
+The facade builds entities only from facts the access token proves and current PostgreSQL state.
 A caller passes a typed intent with the attempted operation, resource and context.
 Callers never pass what they infer about authority.
 The facade chooses the Cedar action from the intent.
 A caller therefore cannot label an operation to use a weaker permission.
 Context carries only verified facts about the attempted operation.
 
-*JWTs carry facts, not permissions.*
-Cedar derives each permission, such as "may edit this Profile".
+*Cedar decides from current state.*
+The access token proves who the caller is, which session the caller is in, and which Household and Profile the caller chose.
+A revoked session may work until the access token expires.
+Every authorization decision reads current state from PostgreSQL, including every subscription delivery.
+Playback tokens outlive access tokens, so playback also checks that the session is still live (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
 Tokens never state permissions.
-
-*Cedar authorizes ordinary requests from the signed access-token snapshot.*
-For ordinary requests, the facade reloads no Account, session or role state beyond the rows the action touches.
-Profile selection, playback (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]) and live ServerAdmin authority are the exceptions.
-The facade loads ServerAdmin authority from PostgreSQL as a principal fact only for actions that need ServerAdmin.
+Cedar derives each permission.
 
 *An allow is a precondition, not a commit.*
-Inside the mutation's transaction, the facade reads the relationship rows needed to decide authority.
+Inside the mutation's transaction, the facade reads the current rows and Cedar decides.
 The transaction holds those rows, or the write is conditional on those rows.
-If a relationship is removed just after Cedar decides, the write cannot commit.
+If a relationship is removed after Cedar decides, the write cannot commit.
 Cedar never queries PostgreSQL, caches identity or locks rows.
-PostgreSQL constraints stay authoritative after Cedar allows an action.
+PostgreSQL constraints stay authoritative.
 
 *The facade denies requests on errors.*
 The facade validates every request against the schema before Cedar evaluates the request.
 If Cedar fails to evaluate a policy, Cedar skips the policy.
 If Cedar skips a `forbid`, a `permit` could take effect.
-The facade therefore denies the request on any evaluation error.
-The facade also treats the error as an internal failure to alert on.
+The facade therefore denies the request on any evaluation error and raises an alert.
 
-*Only authentication ceremonies, credential ceremonies, principal-less ceremonies, and content visibility stay outside Cedar.*
-Every other point decision follows a Cedar policy.
-Password reauthentication and PIN verification prove a credential, so both run before Cedar.
-Cedar sees only trusted context the server derives from those ceremonies.
+*Cedar decides every check made for a signed-in Account.*
+Sign-in and credential steps, steps with no signed-in Account, the content-visibility filter and input validation stay outside Cedar.
+Password reauthentication and PIN verification run before Cedar.
+Cedar receives only trusted context from those steps.
 Cedar never sees passwords, PINs or codes.
-Initial setup, accepting an Account invitation, redeeming a password reset and redeeming a Device code have no principal.
-These ceremonies therefore stay outside Cedar.
-Cedar authorizes the Account actions around those ceremonies.
+Initial setup, accepting an Account invitation, redeeming a password reset and redeeming a Device code have no signed-in Account.
+Cedar authorizes the Account actions around those steps.
 `Account` is the only principal type.
 
 *The model follows Cedar's best practices.*
@@ -102,7 +99,6 @@ Explicitly deferred:
 == Consequences
 
 * The schema and policies state authority once.
-  Each service no longer derives authority independently.
   A new action needs a new policy and fixtures, not a new predicate.
 * The server image gains Cedar's native library.
   The build must package the library for each architecture.
@@ -110,10 +106,13 @@ Explicitly deferred:
   If a builder omits a relationship, Cedar denies the request and never grants more authority.
 * A later `permit` cannot bypass a guardrail.
   A hand-rolled check cannot guarantee the same protection.
-* Staleness stays bounded as link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016] requires: refresh and token issuance reload live state.
+* Every decision reads PostgreSQL.
+  Removing a role, relationship or ServerAdmin authority, or disabling an Account, takes effect on the next decision.
+  Under link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016], a revoked session may work for at most 15 minutes.
 
 == Rejected Alternatives
 
+* Authorizing from access-token claims until expiry — removed roles or disabled Accounts could retain authority for up to 15 minutes.
 * Hand-rolled checks per service — the checks have no schema and do not prove coverage. Later rules can override guardrails.
 * Spring Security method security — checks use scattered string expressions without a schema or global guardrail.
 * OPA with Rego — Rego is untyped. Policies would run across a sidecar or WebAssembly boundary.

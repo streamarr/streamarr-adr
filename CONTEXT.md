@@ -725,7 +725,7 @@ _Avoid_: disk coordinates, file path, TMDB numbers (the numbers that TMDB uses f
 **Episode ordering**:
 The way TMDB arranges a series' episodes into seasons.
 It is TMDB's default order or one of the series' episode groups.
-A ServerAdmin chooses each series' episode ordering in each library, and Streamarr never chooses it (ADR 0047).
+A ServerAdmin chooses each series' episode ordering in each library, and Streamarr never chooses it (ADR 0080).
 Under an episode group, each section that holds a regular episode is the library's season item, and specials stay in Specials with their TMDB default-order season 0 numbers.
 _Avoid_: display order, sort order, episode order (unqualified)
 

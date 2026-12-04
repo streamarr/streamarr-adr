@@ -52,7 +52,7 @@ None at present.
 - [ADR 0021: Device Pairing Follows RFC 8628 Semantics over Streamarr Transport](adr/0021-device-pairing-over-streamarr-transport.adoc)
 - [ADR 0022: Accounts Have One Home Household and Profiles Are Portable](adr/0022-single-home-accounts-and-portable-profile-sharing.adoc) — superseded by ADR 0024
 - [ADR 0023: `startLetter` Is a Seek Anchor under TITLE Sort](adr/0023-start-letter-seek-pagination.adoc)
-- [ADR 0024: Identity Authority: One Household per Account, One Personal Profile per Account, Portable Profiles Facilitate Sharing by Relationship](adr/0024-identity-authority-by-relationship.adoc)
+- [ADR 0024: Every Account Has One Household and One Personal Profile, and All Authority Derives from the Relationships between Accounts, Households and Profiles](adr/0024-identity-authority-by-relationship.adoc)
 - [ADR 0025: Cedar Decides Authorization; PostgreSQL Keeps the Relationships](adr/0025-cedar-decides-authorization.adoc)
 - [ADR 0026: Mutations Return Payloads Whose Expected Errors Are Typed Unions; Top-Level Errors Carry Failure](adr/0026-mutation-payloads-and-error-channels.adoc)
 - [ADR 0027: Library Operations Are Durable Jobs; a Restart Runs Them Again, and a Stop Leaves the Library Usable](adr/0027-library-operations-are-durable-jobs.adoc)
@@ -94,6 +94,8 @@ None at present.
 - [ADR 0067: Spring Security Authenticates Accounts with Argon2id Passwords and an Admin-Set MFA Policy](adr/0067-spring-security-authenticates-accounts-with-argon2id-passwords-and-an-mfa-policy.adoc)
 - [ADR 0068: Each Client Carries Session Tokens the Way It Can Protect Them](adr/0068-each-client-carries-session-tokens-the-way-it-can-protect-them.adoc)
 - [ADR 0069: Transcode Workers Dial Out to the Server, and the Live Worker Session Fences Their Job Attempts](adr/0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc)
+- [ADR 0070: A Linked Device Is Registered to One Household and Its Account Session May Only View](adr/0070-a-linked-device-is-registered-to-one-household-and-may-only-view.adoc)
+- [ADR 0071: A Share Invitation Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-invitation-names-its-household-by-a-single-use-share-code.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
 

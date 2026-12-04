@@ -72,7 +72,7 @@ A declined share invitation has the status `REJECTED`.
 A share invitation that nobody answers expires after the invitation lifetime that a ServerAdmin sets, 7 days by default.
 The Account that sent a share invitation may cancel it while it waits, and so may the Account whose self-managed Personal Profile it would share.
 A new share invitation for the same Profile and Household replaces the waiting one.
-The server withdraws a waiting share invitation when its Profile, its Household or its sender can no longer carry it, for example when the Profile is transferred or the sender stops managing the Profile (ADR 0024).
+The server withdraws a waiting share invitation when its Profile, its Household or its sender can no longer carry it, for example when the Profile is transferred or the sender stops managing the Profile.
 An Account invitation that connects a Profile may name Households that get a new share invitation when the Account invitation is accepted.
 Those share invitations need no share code, and they go only to Households where the Profile is shared when the Account invitation is issued.
 Write "share invitation" wherever "invitation" alone could mean an Account invitation or a ProfileManager invitation.
@@ -85,7 +85,7 @@ A share code admits one share invitation and is then spent.
 It also stops working when it expires, when a HouseholdAdmin withdraws it, or when the Account that issued it loses the authority to issue it or is disabled.
 A Household can hold several at once.
 Issuing a share code is never consent to a share.
-Every share invitation still waits for a HouseholdAdmin to accept it or decline it (ADR 0024).
+Every share invitation still waits for a HouseholdAdmin to accept it or decline it (ADR 0071).
 _Avoid_: Household id (the key that a share code replaces), invite code or invitation code (the code of an Account invitation or a ProfileManager invitation), share invitation code (a share code lets its holder send one share invitation and is not one), join code (a share code makes nobody a member), user code or linking code (the code that links a Device), share link (a client may carry the code in a link, but the code is the term)
 
 ### Probe

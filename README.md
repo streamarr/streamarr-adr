@@ -96,6 +96,7 @@ None at present.
 - [ADR 0069: Transcode Workers Dial Out to the Server, and the Live Worker Session Fences Their Job Attempts](adr/0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc)
 - [ADR 0070: A Linked Device Is Registered to One Household and Its Account Session May Only View](adr/0070-a-linked-device-is-registered-to-one-household-and-may-only-view.adoc)
 - [ADR 0071: A Share Invitation Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-invitation-names-its-household-by-a-single-use-share-code.adoc)
+- [ADR 0072: A Server Shutdown Ends Within a Fixed Budget and Interrupting Durable Work Is Not a Failure](adr/0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc)
 - [ADR 0073: Native macOS Workers Run on Apple Silicon beside a Server on the Same Mac](adr/0073-native-macos-workers-run-on-apple-silicon-beside-a-server-on-the-same-mac.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)

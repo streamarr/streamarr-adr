@@ -87,7 +87,7 @@ None at present.
 - [ADR 0058: HEVC Main Encodes Normalize Implied Main 10 Compatibility](adr/0058-hevc-main-encodes-normalize-implied-main-10-compatibility.adoc)
 - [ADR 0059: Releases Stay Draft Until Their Notes Are Curated](adr/0059-releases-stay-draft-until-their-notes-are-curated.adoc)
 - [ADR 0062: A Worker Sends Each Probe Report in a Call of Its Own, and the Worker Session Carries Only Commands and Events](adr/0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc)
-- [ADR 0063: A Notification Keeps What Its Recipient Was Told, as a Request or as News, and the Domain That Publishes an Event Decides Who Gets a Notification and What Is Dismissed](adr/0063-notifications-are-stored-per-recipient-as-requests-or-news.adoc)
+- [ADR 0063: Notifications Are Stored per Recipient as Requests or News](adr/0063-notifications-are-stored-per-recipient-as-requests-or-news.adoc)
 - [ADR 0064: Copied Audio Ends Playback at Its Last Media Segment](adr/0064-copied-audio-ends-playback-at-its-last-segment.adoc)
 - [ADR 0065: Below the Segment Folder, the Server Deletes Only the Entries That the Segment Store Writes](adr/0065-below-the-segment-folder-the-server-deletes-only-what-the-segment-store-writes.adoc)
 - [ADR 0066: The Multivariant Playlist Lists the Encoded Variant Nearest 2000 kb/s First](adr/0066-the-multivariant-playlist-lists-the-encoded-variant-nearest-2000-kbps-first.adoc)

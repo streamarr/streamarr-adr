@@ -1,0 +1,77 @@
+= ADR 0082: A Worker Refuses to Read a Source Whose Snapshot Differs from the One Its Job Attempt Carries
+
+== Status
+
+Accepted
+
+== Context
+
+link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] addresses media by `MediaSourceRef`, a location rather than the bytes at that location.
+A file replaced at the same path keeps its `MediaSourceRef`.
+In a later job attempt of a running playback session, the worker would then read the new file's bytes.
+A later job attempt starts after a seek, as a replacement attempt (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]), as the first job attempt of a new format attempt (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]), or to deliver an audio lead (link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055]).
+The running playback session's playlists, segment list and keyframe positions describe the old bytes.
+The audio sync corrections that the session applies also describe the old bytes (link:0081-a-media-files-audio-sync-correction-is-file-state.adoc[ADR 0081]).
+
+The server's stored snapshot does not reflect a replacement until a scan or the watcher detects the replacement (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+Only the worker can inspect the bytes read during an attempt.
+Each job attempt already carries the source snapshot from the probe outcome that the server used to build the attempt's stream session (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+
+== Decision
+
+The worker refuses to read a source whose snapshot differs from the snapshot that the job attempt carries.
+This rule amends ADR 0018's worker contract.
+The rule applies to every job attempt.
+
+Before the worker reads any media, the worker opens the source once.
+The worker compares the open file's snapshot with the carried snapshot.
+If the snapshots match, the worker hands FFmpeg the open file that the worker checked.
+FFmpeg never opens the path.
+So FFmpeg never reads a file that is renamed over the path after the check.
+
+FFmpeg still reads bytes written into the open file.
+So the worker checks the open file's snapshot again before it hands over each media segment and each audio lead.
+
+If the snapshots differ, the worker hands over nothing more and fails the attempt with the typed reason `SOURCE_CHANGED`.
+The worker reports the snapshot that the worker read.
+
+The snapshot is not a path.
+`MediaSourceRef` stays the only address of the media.
+The worker contract still carries no filesystem path.
+
+`SOURCE_CHANGED` is neither a format error nor a stall.
+So the server spends no replacement attempt and no format attempt on the failure.
+The server treats the reported snapshot as if the watcher had discovered the change to the source.
+While the server's stored snapshot still equals the attempt's snapshot, the server saves the reported snapshot.
+Under the same condition, the server removes the stored probe outcome and the file's audio sync corrections.
+The server then queues a probe.
+The server ends the stream session and the playback session with a typed terminal error.
+When the server already holds a newer snapshot than the session's snapshot, the server dispatches no job attempt and ends the playback session with the same typed terminal error.
+The client starts a new playback session at the player's position.
+In that new playback session, the server waits for the new file's probe outcome.
+
+== Consequences
+
+* The worker never delivers media built from bytes other than the bytes that the job attempt's stream session describes.
+* A restart cannot meet `SOURCE_CHANGED` again for the same replacement, because the failure itself records the new snapshot.
+* Until the old playback session ends, the player can still play segments that the server stored for that session before the source changed.
+* If a file's size or modification time changes, the server ends running playback at the next check.
+This happens even when a tag edit made the change.
+* The worker hands FFmpeg an open file instead of a path.
+* The worker reads the open file's snapshot once per media segment.
+
+== Rejected Alternatives
+
+* Checking the snapshot only when the worker opens the source for the attempt — FFmpeg still reads bytes written into the open file.
+* Checking the snapshot by path and letting FFmpeg open the path — a file could be renamed over the path after the check but before FFmpeg opens the path. FFmpeg would then read the new file.
+* Copying the source into an immutable file before each attempt — the worker would copy the whole file before every seek.
+* Ending playback without recording the new snapshot — the server would read the old outcome when playback restarts. Playback would fail again until a scan or the watcher detected the change.
+* Moving a running playback session to the new file in place — the playback session's playlists, segment list and keyframe positions describe the old bytes.
+* The snapshot inside `MediaSourceRef` — the reference is the media's address. The snapshot is a fact that the worker checks at that address.
+
+== References
+
+* link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers]
+* link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032: the source snapshot, scans and the watcher]
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037: the source snapshot that every job attempt carries]
+* link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055] and link:0081-a-media-files-audio-sync-correction-is-file-state.adoc[ADR 0081]: the audio delay and the audio sync correction

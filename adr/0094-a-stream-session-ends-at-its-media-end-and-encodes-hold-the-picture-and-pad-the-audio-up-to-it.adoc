@@ -1,0 +1,100 @@
+= ADR 0094: A Stream Session Ends at Its Media End, and Encodes Hold the Picture and Pad the Audio Up to It
+
+== Status
+
+Accepted
+
+== Context
+
+Matroska and MP4 audio can end a segment or more before or after video.
+Without padding, AVPlayer and WebKit's native player ended playback at multiplexed audio's end.
+Container durations can exceed the last packet, be absent or describe a file before truncation.
+A keyframe packet scan reads end times from the chosen video stream's and each audio stream's packets (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+Stream copies cannot hold pictures or pad audio.
+
+== Decision
+
+A stream session ends at its media end.
+The media end is the latest scanned end of the delivered streams: the chosen video stream and each delivered audio track.
+Multiplexed HLS delivers one audio track.
+HLS with audio renditions delivers every rendition's audio track (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
+Direct play delivers every audio track of the file.
+The container duration remains the media end until every delivered stream has a scanned end.
+The container duration remains the media end when the duration runs less than 1 s past the latest scanned end.
+Header and learned stream ends never move the media end.
+Every variant, audio rendition and job attempt advertises the media end.
+Watch progress uses the media end.
+The server treats starts at or past the media end as finished in HLS and refuses those starts in direct play (link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064]).
+Direct-play watch progress uses the later end of video and the audio track named by a timeline report (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
+When multiplexed HLS copies selected audio with a header or scanned end, link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064] fixes playback's end at the segment containing that track's last audio.
+
+A delivered stream ends early only when its end lies at least one segment before both the media end and a second end.
+The second end is the latest known end of counted streams.
+After scans cover the chosen video stream and the session's audio stream, only those two count.
+Until then, all file streams count.
+With audio renditions, the session's audio stream is the default track.
+A rendition's second end counts all file streams until scans cover every delivered stream, then only delivered streams.
+Streams with unknown ends never end early or make other streams end early, except through learned end bounds.
+An overstated container duration alone never makes streams end early.
+
+A stream that ends early is encoded, even when the stream session would otherwise copy the stream.
+Encoded video holds its last picture to the advertised end.
+Encoded audio is padded with digital silence to the advertised end.
+Any encode may carry hold and pad filters.
+The worker trims the filters' output at the advertised end.
+Padding appends zero-valued samples and changes no source sample fed to the encoder.
+
+With copied video, audio ending at least one segment after video gets no rendition, except the default track.
+Audio ending at least one segment after both video and the default track gets no rendition.
+The client offers an excluded track by replacing the stream session.
+The server checks each copy against the stream session resulting after excluded renditions are removed.
+
+Copies run short when they miss an advertised segment or all delivered streams end more than 1 s before the advertised end.
+A short copy is a format error if a source stream still has media before the advertised end.
+Otherwise, playback ends normally where the source ends (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
+When source media ends early, encoded variants fill remaining segments with held pictures and silence.
+"Source ended early" is a typed report on a completed attempt, not failure.
+The server starts no replacement attempt for that report and no attempt beyond the last segment containing source media.
+
+Without a header end, the server learns a stream's end from the first attempt reading its last sample.
+An attempt starting beyond an unknown stream end reports a learned end bound.
+The session's audio stream also ends early when its learned bound lies at least one segment before the media end.
+The worker fails attempts that cannot pad or hold a stream that delivered no sample.
+The typed failure carries the same report.
+The server then pads or holds the stream in a replacement attempt, or through format recovery for a copy (link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052]).
+The server stores learned ends beside probe facts, outside the probe outcome.
+The server writes them only if the attempt's source snapshot matches the stored snapshot, and discards them when the snapshot changes.
+Learned end bounds follow the same rules, but the server does not yet store or compare them.
+
+Explicitly deferred:
+
+* Compare learned end bounds with the second end too.
+
+== Consequences
+
+Stream sessions with early-ending video or audio play to their end in every player.
+Healthy files with audio beyond the last picture are never advertised short.
+Long audio beside copied video plays only through a new stream session.
+Padded lossy encodes can code final frames before the source's last sample differently.
+The server can advertise files cut short by less than 1 s up to 1 s too long.
+Encodes fill that extra time with held pictures and silence.
+Later scans affect only later stream sessions.
+
+== Rejected Alternatives
+
+* End the stream session at the video's scanned end — advertises healthy files with longer audio short.
+* Let header or learned ends move media end — headers can understate streams, and FFmpeg read errors can exit with status 0.
+* Answer 404 for segments past the source's end — players broke.
+* Mark segments after audio ends with `EXT-X-GAP` — hls.js got stuck on the iPhone.
+* Pad copied audio with silence in its own codec — changes the copy's initialization segment.
+* Count all renditions toward video's second end — one long track forces video encoding for every viewer.
+* Count all file streams after scanning both delivered streams — undelivered tracks could prevent video copies.
+* Store learned ends in probe outcomes — probing the same source again discards learned ends.
+
+== References
+
+* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019], link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032], link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043].
+* link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045], link:0052-a-failed-hls-copy-falls-back-to-an-encode-and-original-changes-to-auto.adoc[ADR 0052], link:0064-copied-audio-ends-playback-at-its-last-segment.adoc[ADR 0064], link:0093-every-variant-of-a-stream-session-shares-one-segment-list-on-one-media-timeline.adoc[ADR 0093].
+* https://github.com/streamarr/streamarr-server/issues/511[streamarr/streamarr-server#511]
+* https://github.com/streamarr/streamarr-server/pull/722[streamarr/streamarr-server#722]
+* https://github.com/streamarr/streamarr-server/pull/930[streamarr/streamarr-server#930]

@@ -1,0 +1,69 @@
+= ADR 0095: An Encoded Attempt From a Later Segment Decodes From a Checked Source Keyframe
+
+== Status
+
+Accepted
+
+== Context
+
+From its first segment onward, a job attempt that starts at a later segment must feed the encoder the same source frames as an attempt from segment 0.
+Seeking to the segment's start can lose a frame repeated by the attempt from segment 0.
+Seeking one period early encodes a period that the producer discards and delays the first segment.
+MPEG-TS and MPEG-PS demuxers seek to packet decode times, not keyframes.
+Without a usable container index, keyframe positions remain unknown until the keyframe packet scan finishes (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+A keyframe can be a recovery point whose first picture appears only after a refresh.
+Only when the worker decodes does the worker learn where a read's first picture appears.
+Only the worker reads the file.
+
+== Decision
+
+A stream-copy attempt seeks to its first segment's first source keyframe.
+The producer discards preroll.
+A job attempt that encodes video from a later segment reads from a source keyframe that presents at least 0.5 s before its first segment's start.
+The worker decodes, but does not encode, media before the first segment's start, unless the attempt holds the last picture (link:0094-a-stream-session-ends-at-its-media-end-and-encodes-hold-the-picture-and-pad-the-audio-up-to-it.adoc[ADR 0094]).
+Every such job carries a keyframe search time equal to the first segment's start minus 0.5 s.
+When the server stores keyframe positions, the job also carries the stored keyframe's seek position.
+The seek position is presentation time for MP4 and MOV, and decode time for other sources.
+
+Before FFmpeg starts, the worker checks the intended read.
+A read passes when the decoder's first picture presents at or before the keyframe search time.
+Without a stored position, or when that position's read fails, the worker searches the source.
+The worker reads packets over intervals that extend backward from the keyframe search time.
+The worker checks a few positions at the first keyframe found and at a few earlier keyframes.
+If no read passes, the attempt reads from the source's start.
+Bytes read during checks and searches count as attempt progress (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]).
+
+If the first segment still opens late, the worker fails the attempt with `JOB_ATTEMPT_FAILURE_FIRST_SEGMENT_OPENED_LATE` and uploads no media segment.
+The first segment opens late when its opening keyframe presents after the first output frame at or after the segment's start.
+Attempts reading from the source's start are never refused.
+After this failure, the server starts no replacement attempt and tries no other format.
+The server ends the stream session with the `FirstSegmentOpenedLate` playback failure.
+The client shows the failure and asks the viewer to try another point.
+
+Explicitly deferred:
+
+* Shorten the keyframe search for encoded attempts.
+
+== Consequences
+
+Encoded seeks complete their first segment sooner because encoding starts at that segment.
+Without earlier encoded frames, the first second loses a little picture quality.
+Without stored keyframe positions, FFmpeg starts only after the worker's search.
+The search takes longer on slow storage.
+A read that still opens late ends the stream session instead of freezing the picture while audio continues.
+
+== Rejected Alternatives
+
+* Seek to the first segment's start — loses frames on variable-frame-rate and MPEG-TS sources.
+* Seek one period early and encode that period — a 1080p first segment took about 5.0 s instead of 3.0 s.
+* Read back a fixed distance — no distance fits every file's keyframe spacing.
+* Read every encode from the source's start — resuming an hour into a film first reads an hour of source.
+* Search through a separate probe job — adds a round trip without removing the attempt's check.
+* Send the seek position and the search time as alternatives — the worker could not check the stored position's read.
+
+== References
+
+* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019], link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032].
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037], link:0093-every-variant-of-a-stream-session-shares-one-segment-list-on-one-media-timeline.adoc[ADR 0093], link:0110-encoded-attempts-from-later-segments-decode-in-hardware.adoc[ADR 0110].
+* https://github.com/streamarr/streamarr-server/issues/502[streamarr/streamarr-server#502] — decode-only early-start seek.
+* https://github.com/streamarr/streamarr-server/pull/915[streamarr/streamarr-server#915] and https://github.com/streamarr/streamarr-transcode-worker/pull/198[streamarr/streamarr-transcode-worker#198] — keyframe search and `FirstSegmentOpenedLate`.

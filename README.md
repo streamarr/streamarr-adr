@@ -113,6 +113,7 @@ None at present.
 - [ADR 0095: An Encoded Attempt From a Later Segment Decodes From a Checked Source Keyframe](adr/0095-an-encoded-attempt-from-a-later-segment-decodes-from-a-checked-source-keyframe.adoc)
 - [ADR 0109: The Probe Chooses One Standard Output Frame Rate per File](adr/0109-the-probe-chooses-one-standard-output-frame-rate-per-file.adoc)
 - [ADR 0110: Encoded Attempts From Later Segments Decode in Hardware](adr/0110-encoded-attempts-from-later-segments-decode-in-hardware.adoc)
+- [ADR 0111: A Client That Needs IDR Keyframes Gets a Copy Only When Every Keyframe Is Known to Be IDR](adr/0111-a-client-that-needs-idr-keyframes-gets-a-copy-only-when-every-keyframe-is-idr.adoc)
 
 ## Domain language
 

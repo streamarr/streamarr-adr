@@ -124,6 +124,13 @@ The video stream of a media file that the transcode decision reads and FFmpeg ma
 The chosen video stream is the first video stream that is not an attached picture, such as embedded cover art.
 _Avoid_: first video stream, `0:v:0`, main video stream
 
+**Keyframe fact**:
+The probe fact that says whether every keyframe of a media file's chosen video stream is an IDR picture.
+The fact is false when any H.264 picture other than an IDR picture carries a recovery point, or when any HEVC picture is a CRA or BLA picture, whether or not the file marks that picture as a keyframe.
+The keyframe packet scan records the keyframe fact, and the bitrate scan records the keyframe fact for a file that gets no keyframe packet scan.
+Until the keyframe packet scan or the bitrate scan records the keyframe fact, the keyframe fact counts as false (ADR 0111).
+_Avoid_: GOP type, open-GOP flag, IDR flag
+
 **Dynamic range**:
 The structured description of a video stream's HDR features: its compatible base, whether HDR10+ is present, and its Dolby Vision details.
 Each feature is present, absent, or unspecified when the probe could not check, and the broad HDR or SDR label is derived from the description and never stored.
@@ -255,7 +262,15 @@ _Avoid_: device profile, client profile, capabilities list
 One group of values and maximums that the player accepts together for one video codec family or one audio codec.
 An output fits the declaration only when one capability entry accepts every property of the output.
 Its maximum picture width and height bound a picture in either orientation (ADR 0049).
+A video capability entry can also carry an IDR keyframe requirement (ADR 0111).
 _Avoid_: codec profile (a profile of the coding standard), device profile, condition
+
+**IDR keyframe requirement**:
+A video capability entry's statement that a copy needs an IDR picture at every keyframe.
+For such an entry, the server copies the video only when the keyframe fact says that every keyframe is an IDR picture, and otherwise encodes the video.
+An entry without the requirement accepts any keyframe.
+The web client declares the requirement in Firefox on macOS for H.264 and HEVC (ADR 0111).
+_Avoid_: closed-GOP requirement (an HEVC CRA picture fails even without leading pictures), keyframe requirement (unqualified)
 
 **Viewer's limits**:
 The limits that bound a stream session's output apart from the client capability declaration: the picture box of the fixed quality that the viewer picked, and the maximum picture width, maximum picture height and maximum bitrate that the client sends.
@@ -406,6 +421,12 @@ _Avoid_: verified encoder (unqualified)
 An encoder is keyframe-verified when recordings under the pinned FFmpeg show that every forced keyframe is a sync sample and starts a closed GOP. The recordings must also show that the encoder restarts its GOP count at each forced keyframe. When a recording deliberately suppresses one forced keyframe, the keyframe that the encoder's GOP places instead must also start a closed GOP. Whether a particular worker can run the encoder is a separate fact, which the term worker-verified encoder describes.
 _Avoid_: verified encoder (unqualified), GOP-verified encoder
 
+**Leading picture**:
+A picture that follows its keyframe in decode order but comes before the keyframe in presentation order.
+In an open GOP, a leading picture can reference pictures before the keyframe.
+A decoder that starts at the keyframe has not received those earlier pictures, so the decoder cannot decode such a leading picture (ADR 0111).
+_Avoid_: RASL picture (one HEVC kind of leading picture), B-frame (not every B picture is a leading picture)
+
 **Direct play**:
 The delivery in which the server sends the source file itself, and the player reads it with HTTP byte-range requests. Only Original direct-plays, and only a file whose source container, video stream, audio tracks and any selected subtitle the client capability declaration covers. A direct-play stream session starts no job attempt (ADR 0045). A player that cannot select an audio track inside the file, such as Chromium's or Firefox's, direct-plays a file only when the chosen audio track is the file's first audio track; when the viewer switches to another track, the client moves to HLS at the viewer's position (ADR 0043).
 _Avoid_: direct stream, passthrough, stream copy (an HLS delivery)
@@ -534,6 +555,10 @@ _Avoid_: retry, restart, replacement (unqualified)
 A planned restart of the requested variant's job at the media segment that a player requested. The requested variant is the variant whose media segment the player requested. The server relocates when the requested segment lies before the running job attempt's first segment. The server also relocates when the requested segment lies more than the relocation gap ahead of the running job attempt's output. ADR 0019 defines the relocation gap. With merged segments, a segment that a held request for the same variant still waits for doesn't count toward the gap, so a prefetch never relocates (ADR 0037). Only the newest request that positioned the variant, or a newer request, may relocate the variant; an older held request whose segment needs a relocation answers 503 (ADR 0019). A relocation is not ADR 0019's recovery.
 _Avoid_: seek (the player's action), restart (unqualified), recovery
 
+**Decode stall**:
+A stall in which the player shows no new picture for a bounded time, although the viewer has not paused and the media for the playhead has arrived. A client may report a decode stall as a format error, so that the server's fallback from a failed copy to an encode applies (ADR 0052, ADR 0111). A stall before the media arrives is not a decode stall.
+_Avoid_: freeze (unqualified), stream stall (a stall before the media arrives)
+
 **Format attempt**:
 One output format that the server chooses within a playback session. Each format attempt has its own stream session. An HLS format attempt also has its own initialization segment. The initial format is the first attempt. Each Auto recovery after a format error counts as one format attempt against the playback session's format-attempt budget. A failure that the server attributes to an encoded lower variant beside a copy in Auto counts no format attempt. A new stream session that lists the copy alone then replaces the stream session, and the copy plays on while it fits the upload budget (ADR 0086). In Original, the HLS format attempt that follows a format error on a direct-played file also counts against that budget (ADR 0045). The encode that follows a format error during an HLS copy in Original or in a fixed quality also counts against that budget, and so does the copy with Dolby Vision stripped that follows a failed Dolby Vision copy. In Original, the playback choice is Auto during that encode (ADR 0052).
 _Avoid_: fallback stream, replacement (unqualified)
@@ -593,7 +618,7 @@ A probe that no playback request waits for, such as one a scan requested. It use
 _Avoid_: scan probe, low-priority probe
 
 **Keyframe packet scan**:
-A probe that finds keyframe positions by scanning every packet of the chosen video stream. From probe version 9, it also reads where the chosen video stream and each audio stream ends (ADR 0032). It uses its own capacity, which is 0 while the worker runs any job attempt, and runs at the lowest CPU priority.
+A probe that finds keyframe positions by scanning every packet of the chosen video stream. From probe version 9, it also reads where the chosen video stream and each audio stream ends (ADR 0032). The keyframe packet scan also records the keyframe fact (ADR 0111). It uses its own capacity, which is 0 while the worker runs any job attempt, and runs at the lowest CPU priority.
 _Avoid_: packet scan (unqualified), keyframe probe
 
 **Media end**:
@@ -601,7 +626,7 @@ Where playback of a stream session ends. For multiplexed HLS copying a selected 
 _Avoid_: real end, scanned video end, true duration
 
 **Bitrate scan**:
-A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. It uses the keyframe packet scan capacity, after any keyframe packet scan, and runs at the lowest CPU priority (ADR 0054).
+A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. It uses the keyframe packet scan capacity, after any keyframe packet scan, and runs at the lowest CPU priority (ADR 0054). For a file that gets no keyframe packet scan, the bitrate scan also records the keyframe fact (ADR 0111).
 _Avoid_: deep analysis, extensive analysis, packet scan (unqualified), bitrate probe
 
 **Measured bitrate**:

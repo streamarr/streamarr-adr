@@ -4,73 +4,71 @@
 
 Accepted
 
-This ADR supersedes link:0011-remove-mapstruct.adoc[ADR 0011].
-
 == Context
 
-Movie, series, season and episode queries, and their field resolvers, return JPA entities to GraphQL.
-Lazy associations, entity refactors and Hibernate proxies therefore reach the GraphQL layer, and the schema follows the entity shape.
-ADR 0026 decides mutations only and leaves read resolvers out of scope.
-The identity and administration types (`AccountAdministration`, `ProfileAdministration`, and others) already use purpose-built records.
+Movie, series, season, episode and library queries, and their field resolvers, return JPA entities to GraphQL.
+Lazy associations and Hibernate proxies therefore reach the GraphQL layer.
+Because resolvers return JPA entities, the GraphQL layer also changes when developers refactor entities.
+The GraphQL schema follows the entity shape.
+link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] left read resolvers out of scope.
 
-ADR 0039 needs two kinds of mapping:
-
-* Catalog entries write effective values onto items, and the metadata administration views return provider values and metadata edits beside them.
-* Metadata providers return metadata provider values as records instead of JPA entities.
-
+link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039] requires the code to map data in two more ways.
+Catalog entries write effective values onto items.
+Metadata administration views return provider values beside metadata edits.
+Metadata providers return metadata provider values as records instead of JPA entities.
 The metadata code maps TMDB responses into entities by hand today.
-About a quarter of those mapping lines repeat the same field lists across the movie and series paths.
+The movie and series paths repeat the same field lists.
 
-ADR 0011 removed MapStruct in February 2026.
-The mappers then were trivial, and because the entities had no setters, MapStruct's default warning policy let them skip every field they were meant to update.
-ADR 0011 named the conditions for bringing MapStruct back, among them "domain objects diverge significantly from entity structure" and "the number of mapped fields per entity grows large enough that manual setters become a maintenance risk".
-Media read records, metadata administration views and records of metadata provider values meet both conditions.
-
-The streamarr-server repository compiled with MapStruct 1.6.3, Lombok 1.18.42 and `lombok-mapstruct-binding` 0.2.0 on Java 25 until ADR 0011.
+link:0011-remove-mapstruct.adoc[ADR 0011] removed MapStruct.
+At that time, the mappers were trivial.
+The mappers silently skipped the fields they were meant to update.
+ADR 0011 named conditions for bringing MapStruct back.
+Two of those conditions now hold.
+Media read records and metadata provider values diverge from the entity structure.
+Media read records and records of metadata provider values contain enough fields to make hand-written setters risky to maintain.
+This ADR supersedes ADR 0011.
 
 == Decision
 
-Media read resolvers return records mapped from entities; no JPA entity crosses into a media read resolver.
-This covers movie, series, season, episode and library reads, together with their field resolvers and data loaders.
-Resolvers read through services, as https://github.com/streamarr/streamarr-server/issues/154[streamarr/streamarr-server#154], https://github.com/streamarr/streamarr-server/issues/155[streamarr/streamarr-server#155] and https://github.com/streamarr/streamarr-server/issues/156[streamarr/streamarr-server#156] require, before they adopt the records.
+Media read resolvers return records mapped from entities.
+No JPA entity reaches a media read resolver.
+The rule covers movie, series, season, episode and library reads, together with their field resolvers and data loaders.
+Developers first change resolvers to read through services.
+Developers then change the resolvers to return records.
 
-MapStruct returns for two uses:
+Streamarr uses MapStruct again for two purposes.
 
-* entity to media read record;
-* metadata provider response to a record of metadata provider values, such as `MovieMetadataProviderValues`.
+* A mapper turns an entity into a media read record.
+* A mapper turns a metadata provider response into a record of metadata provider values.
 
-Every mapper follows these rules:
+The build fails if no mapper maps or explicitly ignores a record field.
+The build failure stops mappers from silently skipping fields.
+ADR 0011 recorded that mappers silently skipped fields.
 
-* It uses MapStruct 1.6.3 with the Lombok binding, ordered Lombok, then the binding, then the MapStruct processor.
-* It declares `unmappedTargetPolicy = ReportingPolicy.ERROR`, so adding a field to a record fails the build until the field is mapped or explicitly ignored. This closes the silent gap ADR 0011 recorded.
-* A provider mapper ignores unmapped source properties, because provider responses carry many fields Streamarr does not use.
-* Logic lives only in `@Named` methods or in methods MapStruct selects by type, written in Streamarr's own source, never in `expression` strings.
-* It is tested through its mapping methods with fully populated fixtures.
+Hand-written exhaustive switches still produce mutation payloads, as ADR 0026 requires.
+MapStruct does not map service outcomes to payloads.
 
-Mutation payloads keep the hand-written exhaustive switches that ADR 0026 requires; MapStruct does not map service outcomes to payloads.
-Media subscription additions and updates expose the same GraphQL entity types, selectable fields and cache identities as queries and mutation responses, as link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042] requires.
+image::diagrams/0040-mapping-boundary.png["The diagram shows three lanes. A media read mapper turns a JPA entity into a media read record for media read resolvers and data loaders. A provider mapper turns a metadata provider response into metadata provider values for the one writer of ADR 0039. Below a divider, a hand-written switch turns a service outcome into a mutation payload for mutation resolvers. The switch does not use MapStruct."]
 
 === Explicitly deferred
 
-* Upgrading to MapStruct 1.7 once it is released as stable.
-* Records for non-media read resolvers that still return entities.
+* This ADR defers records for non-media read resolvers that still return entities.
 
 == Consequences
 
 * GraphQL media types stop depending on entity shape, lazy loading and Hibernate proxies.
-* Batched data loaders can load parent records directly (https://github.com/streamarr/streamarr-server/issues/191[streamarr/streamarr-server#191]).
-* Adding a field to a media read record or a record of metadata provider values fails the build until it is mapped.
-* The build runs an annotation processor again, with the ordering constraint above.
-* Generated mapper implementations sit in generated sources, which Sonar already excludes. Logic in `@Named` methods stays in Streamarr's source and counts towards coverage.
-* ArchUnit keeps metadata provider response types inside the metadata provider package, so only records of metadata provider values leave it.
+* Batched data loaders can load parent records directly.
+* The build fails when a developer adds a field to a media read record or a record of metadata provider values.
+The build continues to fail until a mapper maps the field.
+* The build runs an annotation processor again. That processor must run after Lombok.
 
 == Rejected Alternatives
 
-* Keeping JPA entities in read resolvers: the schema stays coupled to entity shape and lazy loading.
-* Hand-written static factory methods: nothing proves every field is mapped, and the repeated field lists remain.
-* Reflection-based mappers such as ModelMapper: mapping errors surface at runtime instead of compile time.
-* MapStruct for mutation payloads: it cannot prove an exhaustive switch over Java sealed types, which ADR 0026 relies on.
-* `expression` strings for mapping logic: they are not checked until the generated code compiles, and they are hard to debug.
+* If read resolvers keep returning JPA entities, the schema stays coupled to entity shape and lazy loading.
+* With hand-written static factory methods, nothing proves that the code maps every field. The repeated field lists remain.
+* With reflection-based mappers such as ModelMapper, mapping errors surface at runtime instead of compile time.
+* If MapStruct mapped mutation payloads, MapStruct could not prove that a switch over Java sealed types is exhaustive. ADR 0026 relies on exhaustive switches for mutation payloads.
+* If mappers held mapping logic in MapStruct expression strings, the compiler would check those strings only in generated code. MapStruct expression strings are hard to debug.
 
 == References
 
@@ -78,6 +76,7 @@ Media subscription additions and updates expose the same GraphQL entity types, s
 * link:0011-remove-mapstruct.adoc[ADR 0011: Remove MapStruct]
 * link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026: Mutations Return Payloads Whose Expected Errors Are Typed Unions; Top-Level Errors Carry Failure]
 * link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039: Durable Catalog Entries Hold Metadata Edits and User Data; Library Items Hold What Scans Produce]
-* link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042: GraphQL Subscriptions Keep Queried Screens Current over WebSocket until Token Expiry]
 * https://mapstruct.org/documentation/stable/reference/html/[MapStruct reference guide]
-* https://github.com/streamarr/streamarr-server/issues/154[streamarr/streamarr-server#154], https://github.com/streamarr/streamarr-server/issues/155[streamarr/streamarr-server#155], https://github.com/streamarr/streamarr-server/issues/156[streamarr/streamarr-server#156], https://github.com/streamarr/streamarr-server/issues/191[streamarr/streamarr-server#191]
+* Resolvers read through services first: https://github.com/streamarr/streamarr-server/issues/154[streamarr/streamarr-server#154], https://github.com/streamarr/streamarr-server/issues/155[streamarr/streamarr-server#155], https://github.com/streamarr/streamarr-server/issues/156[streamarr/streamarr-server#156]
+* Batched data loaders: https://github.com/streamarr/streamarr-server/issues/191[streamarr/streamarr-server#191]
+* Implementation: https://github.com/streamarr/streamarr-server/issues/453[streamarr/streamarr-server#453] (media read records and mapper rules), https://github.com/streamarr/streamarr-server/issues/454[streamarr/streamarr-server#454] (metadata provider values)

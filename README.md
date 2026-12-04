@@ -36,7 +36,7 @@ None at present.
 - [ADR 0005: TDD and Behavior Testing](adr/0005-tdd-and-behavior-testing.adoc)
 - [ADR 0006: TMDB Metadata Provider Abstraction](adr/0006-tmdb-metadata-abstraction.adoc)
 - [ADR 0007: Transcode-First With Smart Remux](adr/0007-transcode-first-with-smart-remux.adoc)
-- [ADR 0008: Server-Generated HLS Playlists](adr/0008-server-generated-hls-playlists.adoc)
+- [ADR 0008: The Server Generates Every HLS Playlist from Stream Session State](adr/0008-server-generated-hls-playlists.adoc)
 - [ADR 0009: Encodes Prefer Hardware AV1 and HEVC, Then H.264, Then Software AV1 and HEVC](adr/0009-h264-plus-av1-codec-strategy.adoc)
 - [ADR 0010: Spring Application Events for Service Decoupling](adr/0010-spring-application-events.adoc)
 - [ADR 0011: Remove MapStruct](adr/0011-remove-mapstruct.adoc) — superseded by ADR 0040
@@ -90,6 +90,7 @@ None at present.
 - [ADR 0063: A Notification Keeps What Its Recipient Was Told, as a Request or as News, and the Domain That Publishes an Event Decides Who Gets a Notification and What Is Dismissed](adr/0063-notifications-are-stored-per-recipient-as-requests-or-news.adoc)
 - [ADR 0064: Copied Audio Ends Playback at Its Last Media Segment](adr/0064-copied-audio-ends-playback-at-its-last-segment.adoc)
 - [ADR 0065: Below the Segment Folder, the Server Deletes Only the Entries That the Segment Store Writes](adr/0065-below-the-segment-folder-the-server-deletes-only-what-the-segment-store-writes.adoc)
+- [ADR 0066: The Multivariant Playlist Lists the Encoded Variant Nearest 2000 kb/s First](adr/0066-the-multivariant-playlist-lists-the-encoded-variant-nearest-2000-kbps-first.adoc)
 
 ## Domain language
 

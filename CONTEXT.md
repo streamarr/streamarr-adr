@@ -565,7 +565,7 @@ A worker's fitted headroom constants, together with the hardware, the CPU limit 
 _Avoid_: profile, benchmark (the measurement that starts a calibration)
 
 **Production speed**:
-The media seconds that a job attempt produces per second of wall-clock time. The worker measures it from each media segment's production time, which leaves out the worker's waits for earlier uploads, and reports the production time with the segment's upload (ADR 0032, ADR 0044).
+The media seconds that a job attempt produces per second of wall-clock time. The worker measures it from each media segment's production time, which leaves out the worker's waits for earlier uploads, and reports the production time with the segment's upload (ADR 0044, ADR 0074).
 _Avoid_: encode speed, transcode rate, arrival rate
 
 **Encoder preset**:
@@ -577,7 +577,7 @@ _Avoid_: speed, quality setting, profile (a codec profile is a different fact)
 ### Worker capacity
 
 **Capacity**:
-The number of probes of one kind that a worker accepts at once: playback probes, background probes, or keyframe packet scans and bitrate scan chunks. Each worker grants its own capacities, and the server never sends a probe beyond a granted capacity (ADR 0032). A capacity of 0 accepts nothing of that kind. Job attempts have no capacity: encoder headroom decides which encodes run, and the worker's memory budget only guards against runaway output (ADR 0044, ADR 0037).
+The number of probes of one kind that a worker accepts at once: playback probes, background probes, or keyframe packet scans and bitrate scan chunks. Each worker grants its own capacities, and the server never sends a probe beyond a granted capacity (ADR 0074). A capacity of 0 accepts nothing of that kind. Job attempts have no capacity: encoder headroom decides which encodes run, and the worker's memory budget only guards against runaway output (ADR 0044, ADR 0037).
 _Avoid_: limit (unqualified), quota, concurrency, playback slots, job slots
 
 **Playback probe**:
@@ -605,7 +605,7 @@ A stream's measured bytes × 8 divided by the stream's own duration, from a meas
 _Avoid_: estimated bitrate, nominal bitrate, tagged bitrate, container bitrate (the rate for the whole file)
 
 **Brake**:
-The worker's halving of its background probe capacity when a job attempt's production speed falls below the speed floor, and once when a job attempt starts (ADR 0032).
+The worker's halving of its background probe capacity when a job attempt's production speed falls below the speed floor, and once when a job attempt starts (ADR 0074).
 _Avoid_: throttle, backoff (unqualified)
 
 ### Catalog

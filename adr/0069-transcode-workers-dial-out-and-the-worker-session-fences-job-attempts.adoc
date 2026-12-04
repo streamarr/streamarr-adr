@@ -1,0 +1,122 @@
+= ADR 0069: Transcode Workers Dial Out to the Server, and the Live Worker Session Fences Their Job Attempts
+
+== Status
+
+Accepted
+
+== Context
+
+Transcode workers run FFmpeg for the server (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+A worker can run beside the server or on another machine, behind NAT or inside a cluster.
+The server must send work to each worker.
+The server must ignore output from work that the server no longer owns.
+
+An unmerged draft let the server dial inbound worker endpoints.
+Under that draft, the server had to discover worker endpoints.
+The draft also required endpoint-binding leases, monotonic generations and durable command state.
+That machinery solves multi-replica and crash-recovery problems.
+Streamarr runs exactly one server replica (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
+The server keeps stream sessions only in memory.
+Inside that topology, the connection that a worker holds open already says which worker is alive.
+
+== Decision
+
+Each worker dials out to the server.
+The live worker session fences the worker's job attempts.
+
+=== Workers dial out
+
+Each worker opens one long-lived bidirectional gRPC call to the server.
+This call is the worker session.
+The server never dials a worker for work.
+A worker needs no advertised endpoint, NAT traversal or endpoint discovery.
+A worker exposes a port only for orchestrator health checks.
+The server never dials that port (link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035]).
+
+The worker registers when the worker session opens.
+The registration carries the worker's stable id, a fresh boot id for each worker process, the worker's capabilities and its capacity.
+Transport keepalive detects a lost worker session.
+The worker session needs no application heartbeat.
+
+The server sends commands on the worker session.
+The worker sends events on the worker session.
+Bulk bytes travel in calls of their own.
+The worker uploads each segment in a call of its own (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+The worker sends each probe report in a call of its own (link:0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc[ADR 0062]).
+Bulk bytes therefore never hold up a command.
+
+=== The live worker session is the fence
+
+The server keeps its registry of workers in memory.
+A worker belongs to the registry only while its worker session is open.
+When a worker session closes, the server removes the worker from the registry.
+The server then stops every job attempt that the worker owns.
+A new worker session with the same worker id replaces the old worker session.
+The server treats the old worker session as closed.
+
+A job transcodes one variant of a stream session.
+Each variant is its own job, so one variant's failure leaves the other variants playing.
+Each time the server dispatches a job, the server creates a job attempt with a fresh id.
+Job attempt ids are unique, not ordered.
+
+The server refuses any event, result or upload that comes from an old worker session or an old job attempt.
+Fresh job attempt ids and worker session ownership replace generations, leases, durable command ledgers and capacity reservations.
+When the server restarts, every worker session closes.
+Workers reconnect.
+
+The fence holds only while one server replica runs.
+The fence must not grow into an implicit distributed registry.
+
+=== Workers see media and the contract only
+
+Workers never connect to the Streamarr database.
+A job identifies its media with a `MediaSourceRef`.
+A `MediaSourceRef` consists of a source namespace id and a relative key.
+The worker uses the source namespace id to select a mount mapping that the operator configures on each worker.
+The relative key is opaque.
+The relative key is never a host path.
+Nobody decodes or normalizes the relative key before the worker resolves the relative key through the mount mapping.
+A job attempt also carries its expected source snapshot.
+The worker refuses a source that has changed (link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055]).
+
+The worker contract is typed Protobuf.
+Every enum keeps zero as its explicit unspecified value.
+The contract carries no JSON, no untyped payload, no filesystem path, no command line, no process id, and no token, password or other secret.
+The server owns the contract (ADR 0033).
+ADR 0035 decides how deployments protect the worker session.
+
+Explicitly deferred:
+
+* several server replicas, worker-session affinity and failover;
+* recovering job attempts durably across a server restart;
+* a message broker between server replicas;
+* delivering segments from a worker straight to a client or to an object store.
+
+== Consequences
+
+* Workers run behind NAT, in containers and in clusters without inbound reachability.
+* A worker never needs database credentials.
+* If the worker session is lost, the worker's work ends at once.
+  The server needs no cleanup state.
+* When the server restarts, the server discards all job attempts.
+  Players recover through new stream sessions.
+* A stale worker cannot publish results or segments after the server has moved the work elsewhere.
+* To run several server replicas, Streamarr must deliberately add worker-session affinity or a broker.
+
+== Rejected Alternatives
+
+* Inbound worker endpoints — inbound endpoints cause problems with reachability, NAT, discovery and endpoint binding. An outbound worker session removes those problems.
+* PostgreSQL as the worker message bus — workers stay independent of the database. Workers communicate only through the typed contract.
+* A message broker as a requirement — a broker adds deployment cost before several server replicas need a broker.
+* Monotonic generations, durable command ledgers, fenced leases and capacity reservations — fresh job attempt ids and worker session ownership suffice with one server replica.
+
+== References
+
+* link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Playback Authority Is Checked Live on Every Playback Request]
+* link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033: The Transcode Worker Is a Separate Service]
+* link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035: The Worker Uses Spring Boot and Delegates Distributed Transport Security to the Mesh]
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037: The Worker Delivers Fragmented MP4 Segments]
+* link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055: A Viewer's Audio Delay Is a Playback Session Parameter]
+* link:0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc[ADR 0062: A Worker Sends Each Probe Report in a Call of Its Own]
+* https://github.com/streamarr/streamarr-server/issues/76[streamarr/streamarr-server#76: Distributed transcoding with outbound worker sessions]
+* https://github.com/streamarr/streamarr-server/pull/223[streamarr/streamarr-server#223: Adopt fenced distributed transcoding architecture]

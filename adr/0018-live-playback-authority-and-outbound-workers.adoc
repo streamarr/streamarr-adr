@@ -1,206 +1,105 @@
-= ADR 0018: Live Playback Authority and Outbound Transcode Workers
+= ADR 0018: Playback Authority Is Checked Live on Every Playback Request, and Stream Sessions Live Only in the Server's Memory
 
 == Status
 
 Accepted
 
-NOTE: link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] supersedes this ADR's application-managed mutual TLS and its certificate-bound worker UUIDs.
-ADR 0035 also supersedes this ADR's mesh bypass and its rejection of a required mesh for distributed deployments.
-In a distributed deployment, the service mesh now authenticates workers and encrypts their connections.
-The server and workers no longer read PEM certificates, private keys, or trust bundles.
-The live playback-authority decision, outbound worker sessions, connection fencing, `MediaSourceRef`, and the contract rules remain in force.
-
-NOTE: link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] supersedes this ADR's local execution decision (one engine, two execution adapters), its statement that distributed transcoding is optional, and its single image with separate server and worker process types.
-Every installation now runs at least one worker, and the server executes no FFmpeg.
-ADR 0033 also narrows the no-inbound-port statement to allow a worker port solely for orchestrator health checks.
-The server never dials that port.
-The live playback-authority decision, outbound worker sessions, `MediaSourceRef`, and the contract rules remain in force.
-
-NOTE: link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc#decision-early-ends[ADR 0037] adds the source snapshot, the file's size and modification time, to every job attempt beside its `MediaSourceRef`.
-link:0055-a-viewers-audio-delay-is-a-playback-session-parameter-and-the-server-shifts-the-audio-renditions.adoc[ADR 0055] makes the worker refuse a source whose snapshot differs.
-`MediaSourceRef` still addresses the media by location, and the snapshot is not a path.
-Before it reads any media, the worker opens the source, compares the open file's snapshot with the carried one, and hands that open file to FFmpeg; on a mismatch it fails the attempt with `SOURCE_CHANGED` without reading media.
-The producer compares the open file's snapshot again before it hands over each closed segment and each audio lead, and fails the attempt with `SOURCE_CHANGED` when it has changed.
-
-NOTE: link:0024-identity-authority-by-relationship.adoc[ADR 0024] (superseding ADR 0022) supersedes this ADR's active-household session, household-membership, and per-account profile-grant predicates.
-The live playback-authority decision remains in force; its predicate is now ADR 0024's: the live session is valid and unrevoked, the Account is enabled, the Account may still use the session's context Household (as a member, or as a visitor through an active share of its Personal Profile), and the selected Profile is actively shared into that context Household. It runs at stream creation and on every playlist, initialization-segment, and media-segment request.
-
-NOTE: link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] decides the capacity policy that this ADR left for later.
-Under ADR 0044, a worker's encoder headroom decides when extra variants start.
-
-This ADR supersedes link:0017-playback-enforcement-lifecycle.adoc[ADR 0017] in full and supersedes the playback-counter-retirement and distributed-transcode direction in link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016].
-It also replaces the unmerged `ADR 0018: Direct Fenced Worker Control` reviewed in pull request https://github.com/streamarr/streamarr-server/pull/223[streamarr/streamarr-server#223], including that draft's embedded certificate authority and inbound worker-endpoint decisions.
-
-=== Implementation status
-
-* The live playback-authority gate is implemented and V049 removes the version counters and their PostgreSQL notification feed.
-* The distributed walking skeleton is implemented: the server dispatches one variant over an outbound worker session, the worker runs FFmpeg, uploads one segment on a separate gRPC stream, and Streamarr serves the segment through its existing HTTP endpoint.
-* Workers upload each variant's fMP4 initialization segment and media segments on separate gRPC streams (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
-* The server and the worker ship as separate images (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
-* The Docker Compose example runs the worker in the server's network namespace without certificates.
-The Kubernetes example relies on the service mesh for transport security (ADR 0035).
-
 == Context
 
-Streamarr must retire token version counters and support horizontal transcoding without making a small installation operate distributed coordination infrastructure.
-ADR 0017 attempted to replace the counters with a durable playback state machine, cleanup ledger, and coordinated parent-deletion steps.
-The unmerged ADR 0018 draft then extended that machinery with inbound worker endpoints, generations, leases, durable command state, and an application-operated certificate authority.
-Those designs solved general multi-replica and crash-recovery problems before one remote variant could play, duplicated state already owned by FFmpeg or a live connection, and changed local playback from independent variant failure to whole-ladder failure.
+A viewer's player fetches a playlist once and then requests media segments for hours.
+A playback token must therefore outlive an access token.
+The access-token lifetime limits how long a revoked session keeps ordinary API access (link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016]).
+The server cannot detect a logout, a disabled Account or a withdrawn share by checking only the token's signature and expiry.
 
-The v1 topology is one Streamarr control-plane process and zero or more worker processes.
-Within that boundary, live database authority and a worker-owned connection are stronger and smaller primitives than persisted lifecycle and fencing machines.
+Streamarr once carried version counters in tokens to detect revocation.
+The counters needed token claims, a cache, a PostgreSQL notification feed and a session-mode connection pooler.
+link:0017-playback-enforcement-lifecycle.adoc[ADR 0017] proposed to replace the counters with a persisted playback state machine, a cleanup ledger and coordinated deletion steps.
+An unmerged draft extended that machinery with generations, leases and durable command state.
+Those designs solved multi-replica and crash-recovery problems before one remote variant could play.
+
+Streamarr runs one server process against its database, together with zero or more transcode workers.
+Inside that topology, a live database check and an in-memory stream session are smaller and stronger than a persisted lifecycle.
 
 == Decision
 
-=== Playback authority is live, not persisted
+The server checks playback authority live on every playback request.
+The server keeps stream sessions only in its memory.
+This ADR replaces ADR 0017.
 
-A stream session is a runtime aggregate stored in a `RuntimeStreamSessionRegistry`; `repository` remains reserved for database access.
-`playback` names the token and request surface, while `stream session` names the runtime aggregate.
-No stream-session row, persisted playback state machine, termination intent, generation, lease, or cleanup ledger is introduced.
+=== Stream sessions are runtime state
 
-Stream creation and every playlist, initialization-segment, and media-segment request pass one indexed live-authority query.
-The query requires all of the following at one database snapshot:
+A stream session is a runtime aggregate that the server keeps in an in-memory registry.
+Streamarr stores no stream-session row, playback state machine, termination intent, generation, lease or cleanup ledger.
+When the server restarts, the server discards every stream session.
+Clients start new stream sessions.
+In this ADR, "playback" names the token and request surface.
+The term "stream session" names the runtime aggregate.
 
-* the authorization session exists, matches the token's authorization-session id, account, active household, and active profile, and has no `revoked_at` value;
-* the account is enabled;
-* the account still belongs to the selected household; and
-* the account still has the selected profile grant in that household.
+Exactly one server replica runs against a database at a time.
+link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] relies on that single replica.
+Stream sessions depend on that single replica.
+The worker sessions of link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069] depend on the single replica too.
 
-The request gate first requires `requested streamSessionId == token streamSessionId == runtime streamSessionId` and a matching runtime entry; a registry miss returns `404` without a database query.
-The strong live-authority predicate is kept behind one service/repository boundary and is not reconstructed from scattered role checks.
-When content-policy rules are implemented, the authorization facade must evaluate their authoritative state at this gate rather than reintroducing policy-version claims.
-A request admitted before a revocation transaction commits may complete; every gate evaluated after commit denies.
-Deleting media during playback is not another authority machine: subsequent segment lookup fails gracefully with `404`.
+=== One live check guards every playback request
 
-Ordinary API access tokens retain their issued claims until strict expiry.
-Every JWT requires `exp` and has zero clock leeway: a token is valid only while `now < exp`; missing `exp` is invalid.
-Logout revokes the authorization session and refresh-token family, so refresh fails immediately while an already-issued ordinary API token retains at most one access-token lifetime.
-Account disablement also refuses refresh.
-Membership or profile-grant loss does not revoke the authorization session: the next refresh revalidates live context and returns the highest scope still authorized, while the prior API token remains bounded by its existing expiry.
-Playback is stricter because its live-authority query observes logout, password change, account disablement, membership loss, and profile-grant loss on the next request.
+Stream creation passes one live authority check against PostgreSQL.
+Every playlist, initialization-segment, media-segment and direct-play request passes the same check (link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045]).
+The check reads current state on each request.
+The check trusts no cached claim.
+Because a playback token outlives an access token, the check also confirms that the session behind the playback token is still live.
+link:0024-identity-authority-by-relationship.adoc[ADR 0024] defines what the check requires.
+The server uses Cedar policies to decide whether the check allows the request (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
 
-Password change verifies and hashes outside the transaction, then atomically revokes every existing authorization session and refresh-token family for the account and creates one replacement session for the caller.
-Concurrent password changes may produce exactly one committed replacement; the loser must reauthenticate.
-Refresh redemption holds the live session lock through token issuance, so a logout committed first refuses refresh and a refresh paused before a committed logout cannot publish credentials afterward.
+Each playback token names one stream session.
+The server denies a request for another stream session before the server queries the database.
+The server returns `404` without querying the database when a request names a stream session that the registry no longer holds.
+The server will apply content-policy rules in the same check.
+Streamarr will not reintroduce policy-version claims for content-policy rules.
 
-The live playback gate passed its adversarial integration tests before V049 removed version claims, counter validation, the cache/listener/publisher feed, counter columns, sequences, and pooler-specific configuration.
+If the check admits a request before a revocation commits, the server may finish handling the request.
+The server denies every request whose check runs after the revocation commits.
+Deleting media during playback needs no extra authority machinery, because the server returns `404` for later segment requests for the deleted media.
 
-=== One variant engine, two execution adapters
+Every other authorization decision also reads current state from the database, as link:0025-cedar-decides-authorization.adoc[ADR 0025] decides.
+The server does not check the session on ordinary API requests, so a revoked session keeps ordinary API access until its access token expires (ADR 0016).
+Streamarr keeps no token version counters and no notification feed for ordinary API tokens.
 
-Local playback keeps its observable behavior, including independent variant failure: one failed variant does not withdraw healthy variants.
-There is one framework-free FFmpeg engine extracted from that existing per-variant behavior, not a second executor and not a whole-ladder atomic engine.
-Local and remote execution adapt the same engine contract.
-No dormant port, single-implementation interface, coordinator, or lifecycle abstraction lands before its first production caller.
+image::diagrams/0018-live-playback-check.png[A playback request reaches the single server. The server returns 404 when the in-memory stream-session registry holds no matching stream session. Otherwise the server checks live authority against PostgreSQL and either serves the playlist, segment or file, or denies the request. After a revocation commits, the server denies the next request it checks. A server restart empties the registry.]
 
-The shared vocabulary is `variant`, matching RFC 8216's Variant Stream (a bitrate/resolution encoding) and the existing domain naming; `rendition` is reserved for its HLS meaning — EXT-X-MEDIA alternates such as audio languages — and never names a quality-ladder job.
-A `stream_session_id` identifies the runtime playback aggregate.
-A `job_id` identifies one logical variant transcode for that stream session, and a fresh `job_attempt_id` identifies each job attempt.
-Attempt ids are unique rather than monotonically ordered; stale results and segments are rejected unless the attempt is owned by the current worker connection.
+Explicitly deferred:
 
-Media is addressed by `MediaSourceRef(source_namespace_id, relative_key)`.
-`source_namespace_id` selects an operator-configured mount mapping and `relative_key` is an opaque key: it is not a host path and must not be percent-decoded or normalized.
-Workers never connect to the Streamarr database.
-
-=== Workers dial out over one mTLS gRPC channel
-
-Each worker opens one long-lived bidirectional `EstablishWorkerSession` stream to the server.
-The opening exchange registers the worker's stable identity, fresh process `boot_id`, capabilities, and configured slot capacity.
-The registry derives remaining capacity from connection-owned active attempts; HTTP/2 transport liveness replaces an application heartbeat protocol.
-Server commands and worker results use Protobuf envelopes on that stream.
-The worker needs no advertised endpoint, inbound port, NAT traversal, endpoint discovery, or endpoint-binding lease.
-
-The live connection is the fence.
-Closing it removes the worker from the in-memory registry and stops jobs owned by it; messages, results, and segment uploads from an old connection, boot, or job attempt fail closed.
-Server restart drops runtime stream sessions and worker sessions, stops their playback jobs as connections close, and requires clients and workers to reconnect.
-This disposability is an accepted single-server-v1 consequence, not a promise of durable job recovery.
-
-Segment bytes do not share the control-message stream.
-Each segment upload uses its own bounded HTTP/2 gRPC stream over the worker's mTLS channel so bulk bytes cannot block control commands at the application stream level.
-The implemented worker-push path was rechecked with 64 KiB frames and 512 KiB, 4 MiB, and 16 MiB segments before landing; the result accepts lower fixed-cost performance than the earlier server-pull microbenchmark while confirming adequate bulk headroom.
-
-The contract uses Protobuf with explicit unspecified enum zero values, unambiguous field names such as `stream_session_id`, and no JSON, `Any`, filesystem paths, command lines, process ids, tokens, passwords, or secrets.
-Buf formatting, lint, and breaking-change checks protect the shipped wire contract.
-
-=== Streamarr consumes workload identity
-
-Streamarr does not operate a certificate authority, enrollment protocol, grant store, issuance ledger, rotation controller, or lost-response recovery protocol.
-The server and workers read externally issued PEM certificate, private-key, and trust-bundle files.
-The TLS stack performs certificate-chain, signature, validity, hostname, and extended-key-usage verification; application code does not reimplement RFC 5280 path validation.
-
-On the server, the application additionally requires one allowed `spiffe://<configured-trust-domain>/streamarr/worker/<worker_id>` URI SAN and maps it to the registered `worker_id`.
-The self-reported identity must match the authenticated identity; a message describing the sender uses `worker`, while `target` is reserved for an addressed peer.
-Malformed, missing, duplicate, or mismatched identities fail closed and receive adversarial tests.
-
-For a small installation, administrators provide static certificates; a future optional one-shot offline helper (not yet shipped) may invoke Smallstep `step` to create a local CA, server certificate, and worker certificate.
-Such a helper would own no persistent state and no Java X.509 implementation.
-For Kubernetes, cert-manager, SPIRE (via csi-driver-spiffe or spiffe-helper), Vault, or a cloud CA may mount the same files.
-Service meshes such as Istio keep their certificates inside the sidecar proxy (delivered over SDS) and do not expose them to applications; mesh users exclude the worker gRPC port from sidecar interception and source files from one of the issuers above.
-Initial certificate rotation is restart-based, so certificate lifetimes must exceed expected process uptime; default one-hour SVID TTLs are incompatible with this version.
-
-=== Deployment and delivery boundaries
-
-Distributed transcoding is optional and adds no resource or dependency to the default local path.
-Docker Compose may enable one server and optional workers with shared media mounts and externally supplied certificates.
-The initial Kubernetes topology is exactly one server replica and an `N`-replica worker Deployment with mounted mTLS Secrets or projected identities.
-
-Implementation advances vertically.
-The walking skeleton is complete only when one remotely produced segment plays through the server; registration richness, capacity policy, trust adapters, and operational hardening follow a working path.
-Every new abstraction must hide real complexity for a live caller, and deleting it must make that caller more complicated rather than merely make unused machinery disappear.
-Before the walking skeleton, crossing approximately 3,000 new production lines or 8,000 total handwritten lines triggers a stop-and-scope review.
-
-Behavior is tested at the highest public boundary that proves it.
-Security and concurrency behavior use real PostgreSQL integration tests where transactions matter; engine and orchestration behavior use fakes through public contracts.
-New code targets near-complete behavior coverage, zero SonarCloud new issues, and no test assertions coupled to private wiring.
-
-The replacement is not complete until behavior-level regression tests prove at least:
-
-* a token is rejected one second after `exp`, and a JWT without `exp` is rejected;
-* a refresh paused before committed logout cannot issue credentials afterward, and a disabled account cannot refresh;
-* playback admission concurrent with profile-grant deletion does not recreate the PostgreSQL 18 `FOR SHARE` deadlock;
-* two concurrent password changes commit exactly one replacement session;
-* one failed local variant leaves healthy variants playable;
-* media deletion during playback degrades to `404`; and
-* a disconnected or replaced worker cannot publish stale results or segments.
-
-Explicitly deferred until demonstrated pressure:
-
-* multiple Streamarr control-plane replicas, worker-session affinity, failover, and durable job recovery;
-* NATS or another broker between control-plane replicas;
-* hot certificate reload and direct SPIFFE Workload API integration;
-* worker-to-client or object-store segment delivery; and
-* generalized scheduling beyond current capacity and capability needs.
+* multiple server replicas;
+* stream sessions that survive a restart or move between replicas.
 
 == Consequences
 
-* Counter retirement removed token-version claims, cache/listener/publisher code, a dedicated PostgreSQL notification connection, and the PgBouncer session-mode exception.
-* Playback revocation remains immediate at the next request through one authoritative query, while ordinary API revocation intentionally remains bounded by access-token expiry.
-* Runtime stream sessions and connection-owned jobs disappear on restart; v1 favors disposability and reconnection over persisted recovery.
-* Home users pay no broker, mesh, database-sharing, or application-CA tax.
-* Kubernetes operators can use canonical identity issuers without changing the Streamarr application protocol.
-* Per-variant jobs preserve the existing partial-ladder experience and allow failed work to be retried independently.
-* A later multi-server design must add worker-session affinity or a broker deliberately; the v1 connection fence must not be stretched into an implicit distributed registry.
+* At the next playback request, the server enforces a revocation through one authoritative check.
+* A revoked session keeps ordinary API access until its access token expires.
+* The server reads authority data from PostgreSQL for every playback request.
+  The authority data therefore needs indexes that keep the live check cheap.
+* When the server restarts, every stream session ends.
+  Players must start a new stream session.
+  Streamarr accepts that cost instead of recovering stream sessions.
+* Retiring the counters removed the version claims, the counters' cache and listener, the dedicated notification connection and the requirement for a session-mode pooler.
+* To run several server replicas, Streamarr must deliberately add stream-session affinity or shared state.
+  The in-memory registry must not grow into an implicit distributed registry.
 
 == Rejected Alternatives
 
-* Persisted stream-session lifecycle and cleanup intent — it duplicates runtime/process state and makes parent deletion and restart recovery a domain machine before v1 needs either.
-* Whole-ladder atomic publication — it regresses existing playback by withdrawing healthy variants when one variant fails.
-* Embedded online CA — identity issuance, enrollment, rotation, and recovery belong to cert-manager, SPIRE, Smallstep, Vault, service meshes, or cloud CAs.
-* Inbound worker RPC endpoints — they impose reachability, NAT, discovery, and endpoint-binding problems that an outbound session deletes.
-* PostgreSQL as the worker message bus — workers stay database-independent and communicate through the Protobuf/gRPC contract.
-* NATS, Redpanda, Kafka, or a service mesh as a v1 requirement — each adds deployment cost before multiple control-plane replicas demonstrate the need.
-* Monotonic generations, durable command ledgers, fenced leases, and capacity reservations — fresh attempt ids plus connection ownership are sufficient inside the accepted single-server topology.
-* Hand-written certificate path validation or X.509 issuance — the TLS stack and external tooling already implement those security-sensitive standards.
-* Mesh-issued worker identity (plaintext gRPC in-mesh with XFCC headers) — it forks the identity-extraction path per deployment, trusts a spoofable header wherever a sidecar is absent, and mesh identities are per-ServiceAccount, which cannot express per-worker SPIFFE IDs under one worker Deployment.
+* Persisted stream-session lifecycle and cleanup intent (ADR 0017) — the persisted lifecycle and cleanup intent duplicate runtime state. The persisted lifecycle and cleanup intent also turn deletion and restart recovery into a domain machine before Streamarr needs either.
+* Token version counters as the revocation authority — token version counters need claims, a notification feed and a session-mode pooler. A live check needs no claims, notification feed or session-mode pooler.
+* Signature and expiry checks alone on playback tokens — checking only the signature and expiry cannot detect a revocation during a viewing that lasts hours.
+* A cached authority with a staleness bound — a playback token lives for a whole viewing. Any bound therefore lets a viewer keep playing after authority is revoked.
 
 == References
 
-* link:0015-authorization-profiles-and-content-controls.adoc[ADR 0015: Authorization, Profiles, and Content Controls]
 * link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016: Authentication Mechanisms and Session Security]
 * link:0017-playback-enforcement-lifecycle.adoc[ADR 0017: Persisted Playback-Enforcement Lifecycle]
-* https://github.com/streamarr/streamarr-server/issues/76[streamarr/streamarr-server#76: Distributed transcoding with outbound worker sessions]
+* link:0024-identity-authority-by-relationship.adoc[ADR 0024: Identity Authority: One Household per Account, One Personal Profile per Account, Portable Profiles Facilitate Sharing by Relationship]
+* link:0025-cedar-decides-authorization.adoc[ADR 0025: Cedar Decides Authorization]
+* link:0027-library-operations-are-durable-jobs.adoc[ADR 0027: Library Operations Are Durable Jobs]
+* link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045: In Original Quality, a Client Direct-Plays Each File Its Capability Declaration Covers, and Each Client Uses Its Platform's Own Player]
+* link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069: Transcode Workers Dial Out to the Server]
 * https://github.com/streamarr/streamarr-server/issues/211[streamarr/streamarr-server#211: Persist stream sessions in PostgreSQL]
 * https://github.com/streamarr/streamarr-server/issues/213[streamarr/streamarr-server#213: Retire token version counters with live playback authority]
 * https://github.com/streamarr/streamarr-server/pull/223[streamarr/streamarr-server#223: Adopt fenced distributed transcoding architecture]
-* https://spiffe.io/docs/latest/spiffe-about/spiffe-concepts/[SPIFFE concepts]
-* https://cert-manager.io/docs/[cert-manager documentation]
-* https://smallstep.com/docs/step-cli/[Smallstep `step` CLI]

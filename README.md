@@ -43,7 +43,7 @@ None at present.
 - [ADR 0012: Filepath URI Encoding](adr/0012-filepath-uri-encoding.adoc)
 - [ADR 0013: Stream Decision Architecture](adr/0013-stream-decision-architecture.adoc)
 - [ADR 0014: Services Page Every List through One Shared Pager over Positions, and the GraphQL Adapter Owns Cursors](adr/0014-protocol-agnostic-pagination.adoc)
-- [ADR 0015: Authorization, Profiles, and Content Controls](adr/0015-authorization-profiles-and-content-controls.adoc)
+- [ADR 0015: One Fail-Closed Policy Decides Which Titles a Profile Sees, and Hidden Titles Behave as Absent](adr/0015-authorization-profiles-and-content-controls.adoc)
 - [ADR 0016: Authentication Mechanisms and Session Security](adr/0016-authentication-mechanisms-and-session-security.adoc)
 - [ADR 0017: Persisted Playback-Enforcement Lifecycle](adr/0017-playback-enforcement-lifecycle.adoc) — superseded by ADR 0018
 - [ADR 0018: Live Playback Authority and Outbound Transcode Workers](adr/0018-live-playback-authority-and-outbound-workers.adoc)
@@ -91,6 +91,8 @@ None at present.
 - [ADR 0064: Copied Audio Ends Playback at Its Last Media Segment](adr/0064-copied-audio-ends-playback-at-its-last-segment.adoc)
 - [ADR 0065: Below the Segment Folder, the Server Deletes Only the Entries That the Segment Store Writes](adr/0065-below-the-segment-folder-the-server-deletes-only-what-the-segment-store-writes.adoc)
 - [ADR 0066: The Multivariant Playlist Lists the Encoded Variant Nearest 2000 kb/s First](adr/0066-the-multivariant-playlist-lists-the-encoded-variant-nearest-2000-kbps-first.adoc)
+- [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
+- [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
 
 ## Domain language
 

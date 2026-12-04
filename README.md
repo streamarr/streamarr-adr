@@ -102,6 +102,8 @@ None at present.
 - [ADR 0075: Worker Contract Changes Stay Wire-Compatible, and the Server Dispatches a New Operation Only to Workers That Advertise It](adr/0075-worker-contract-changes-stay-wire-compatible.adoc)
 - [ADR 0076: The Worker Runs FFmpeg and ffprobe in a Kernel Sandbox Limited to the Media Root and Refuses Soft Links](adr/0076-the-worker-runs-ffmpeg-in-a-sandbox-limited-to-the-media-root.adoc)
 - [ADR 0077: The Worker Runs as a Spring Boot Application, and Actuator Probes Report Its Health](adr/0077-the-worker-runs-as-a-spring-boot-application-and-actuator-probes-report-its-health.adoc)
+- [ADR 0078: Metadata edits are server-wide values layered over provider values, and no refresh discards them](adr/0078-metadata-edits-are-server-wide-values-layered-over-provider-values.adoc)
+- [ADR 0079: Watch contributions keep the item and media file they came through, and fix match copies only the corrected item's contributions](adr/0079-watch-contributions-keep-the-item-and-media-file-they-came-through.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
 - [ADR 0085: The Player Adapts Quality across the Quality Ladder, and a Connection Hint Only Advises the Server](adr/0085-the-player-adapts-quality-and-a-connection-hint-only-advises.adoc)

@@ -786,10 +786,14 @@ _Avoid_: completed attempt (a job attempt that completes), play, view
 
 **Manual mark**:
 A `markWatched` or `markUnwatched` that a Profile applies to an item.
-A manual mark records that item as the mark's source, and records the item's media file only when the item holds exactly one media file (ADR 0039).
+A manual mark records that item as the mark's source, and records the item's media file only when the item holds exactly one media file (ADR 0079).
 A manual mark on a season or series applies to each episode.
 `markUnwatched` also clears the resume positions that the mark covers.
 _Avoid_: toggle, override (reserved for administrative overrides in ADR 0024)
+
+**Watch contribution**:
+One watch action or resume update, which records the item and media file it came through (ADR 0079).
+_Avoid_: provenance record, watch event
 
 **Last watched**:
 The time a Profile last watched an item.

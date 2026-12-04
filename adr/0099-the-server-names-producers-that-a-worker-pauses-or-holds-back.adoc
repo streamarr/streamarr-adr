@@ -1,0 +1,93 @@
+= ADR 0099: The Server Names the Producers That Its Worker Pauses for a Seek's First Segment or Holds Back Far Ahead of the Viewer
+
+== Status
+
+Accepted
+
+== Context
+
+A producer is the worker module that owns one job attempt's FFmpeg process.
+A seek's first segment is the first media segment that a player needs after a seek.
+That segment remains pending from the relocation that starts the seek's job attempt until the server delivers the segment.
+On a busy worker, producers that already run ahead of their viewers compete with a seek for CPU.
+A producer far ahead of its viewer uses worker capacity that other stream sessions could use.
+Only the server knows each viewer's position and each job attempt's lead.
+An unprivileged worker can lower a process's CPU priority but cannot raise that priority again.
+
+== Decision
+
+A job attempt's lead is the media, measured in time, that the job attempt's own uploads stored for its variant without a gap after the media segment at its viewer's position.
+The viewer's position comes from the viewer's latest timeline report.
+The server advances that position with its clock while the viewer plays.
+The server uses a report only while the report is recent and newer than the stream session's latest relocation.
+The viewer's position is never behind the highest media segment that the player has requested since that relocation.
+
+While a seek's first segment is pending, the server selects each other job attempt on the seek's worker, in any stream session, whose lead outlasts the 3 s hold limit, the longest media segment ahead and a position margin together.
+The server names those job attempts in a command to that worker.
+The worker pauses each named job attempt.
+The server names them again at every new seek on that worker, and when a pending segment is delivered.
+Each command replaces the previous list.
+The worker never pauses a job attempt while a player waits for its output.
+The worker resumes a paused job attempt at once when a player starts to wait for its output, or when the player requests media past the job attempt's lead.
+
+The worker pauses a job attempt by sending SIGSTOP to each of its FFmpeg processes, and resumes the job attempt with SIGCONT.
+The worker signals only through a pidfd, so a signal never reaches a process that reused the pid of an exited FFmpeg process.
+A job attempt that no pidfd names keeps running.
+Each pause lasts at most the hold limit of 3 s, however many commands name the job attempt.
+Before another pause, the job attempt must run for at least the pause's duration and deliver a new media segment.
+The worker enforces both bounds.
+Paused time counts neither as production time nor toward the worker's encoder stall timeout.
+The worker resumes paused job attempts before stopping FFmpeg.
+
+The server holds back a job attempt whose lead exceeds a high-water mark until its lead falls to a low-water mark.
+Both marks are server settings.
+Both marks rise for a job attempt when a merged segment ahead is longer than the target segment duration.
+The server lists each held job attempt in a hold-back command to its worker, with a release time.
+The release time is when a viewer playing at real time reaches the low-water mark.
+The worker pauses a held job attempt with the same SIGSTOP and resumes it at its release time, even when no later command arrives.
+A later command can only move a release time earlier.
+A command that leaves a job attempt out resumes that job attempt at once.
+A hold that ended at its release time stays ended until a command leaves its job attempt out.
+Each hold-back command replaces the previous list.
+A job attempt stays paused while either a seek's command or a hold-back command lists that job attempt.
+After a hold ends, the job attempt needs no minimum running time before its next pause.
+
+The server releases a held job attempt at once when a player waits for the job attempt's output, when the job attempt has no lead or stops, and when its stream session ends.
+A hold never counts toward ADR 0019's stall clock or as viewer activity.
+The server still suspends an idle stream session's job attempts after the stream session timeout.
+
+Explicitly deferred:
+
+* Bounding the age of a seek or hold-back command.
+* Budgeting the media segments ahead at the producer's measured speed instead of at real time.
+
+== Consequences
+
+A busy worker delivers a seek's first media segment about as quickly as an idle worker.
+Viewers of paused producers keep playing from those producers' leads.
+A held producer frees worker capacity for other stream sessions.
+The worker of a held producer receives a few commands a minute.
+The bounds on pauses and holds assume that the worker session delivers each command promptly.
+A late command can pause a job attempt on a lead that no longer holds.
+The worker then resumes the job attempt once a player waits for its output.
+Pausing a producer slower than real time can make the viewer rebuffer sooner.
+A worker without pidfd support never pauses producers.
+
+== Rejected Alternatives
+
+* Lowering the producers' CPU priority delivered the seek's first segment later than pausing, and an unprivileged worker cannot raise that priority again.
+* Pausing every other producer on the worker stalls a viewer whose producer runs barely ahead.
+* Separate pause and resume commands leave producers paused when resume commands are lost.
+* Holding back with the seek's command limits each hold to 3 s and then requires an equally long running time, so a fast encoder still gets far ahead.
+* A hold-back without a release time in the command leaves a producer paused when the release command is lost.
+
+== References
+
+* link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]
+* link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044]
+* https://github.com/streamarr/streamarr-transcode-worker/issues/52[streamarr/streamarr-transcode-worker#52] — proof and implementation of seek priority.
+* https://github.com/streamarr/streamarr-server/issues/500[streamarr/streamarr-server#500] — naming producers to pause for a seek.
+* https://github.com/streamarr/streamarr-server/issues/55[streamarr/streamarr-server#55] — holding back producers far ahead of viewers.
+* https://man7.org/linux/man-pages/man2/setpriority.2.html[setpriority(2)]
+* https://man7.org/linux/man-pages/man7/signal.7.html[signal(7)]

@@ -1,0 +1,95 @@
+= ADR 0098: One Server-Wide Preset Setting, Resolved through One Preset Scale, Fixes Each Variant's Preset for Its Life
+
+== Status
+
+Accepted
+
+== Context
+
+An encoder preset trades encoding time for compression efficiency and sets a variant's encoding load.
+libx264 and libx265 name presets from `ultrafast` to `veryslow`.
+libsvtav1 numbers presets, and NVENC names presets `p1` to `p7`.
+The worker once passed no preset.
+Each encoder used its library's default.
+Those defaults suit offline encoding and are slow for live transcoding.
+A ServerAdmin needs one name for the same trade-off across encoders.
+The headroom model of ADR 0044 needs to know which preset each job runs.
+A preset changes a variant's initialization segment.
+Under ADR 0037, the server refuses a replacement attempt whose initialization segment differs from the variant's initialization segment.
+
+== Decision
+
+One server-wide preset setting defaults to Automatic.
+A ServerAdmin can replace Automatic with one fixed preset from the preset scale, on the web client's ServerAdmin settings page.
+That preset covers libx264, libx265, libsvtav1 and every hardware encoder with a scale column.
+The server resolves each variant's preset from the setting.
+Every job carries the resolved preset to the worker.
+The worker has no preset setting and passes the job's preset to the encoder.
+
+The scale maps each name from `superfast` to `veryslow` to each encoder's preset.
+libx264 and libx265 use the name itself.
+libsvtav1 uses 12 to 5, with its default, 8, beside `medium`.
+NVENC uses `p2` to `p7`, with FFmpeg's default, `p4`, beside `faster`.
+`slow`, `slower` and `veryslow` all map to `p7`.
+The scale has no `ultrafast`, because libx264 at `ultrafast` writes the Constrained Baseline profile and fails the worker's codec string check.
+The scale also has no NVENC `p1` and no libsvtav1 preset below 5 or at 13.
+A hardware encoder backend gets a column only once it is keyframe-verified.
+Today only `h264_nvenc` and `hevc_nvenc` have columns.
+`av1_nvenc` takes no preset and runs at FFmpeg's default.
+
+Automatic uses `faster` for libx264, `veryfast` for libx265, 9 (`fast`) for libsvtav1, `p4` for `h264_nvenc` and `p3` for `hevc_nvenc`.
+Automatic keeps exactly those presets until ADR 0044's measurement validates the headroom model on a worker.
+Once ADR 0044's headroom model is validated on a worker, the server may move a preset only toward faster presets under load.
+H.264 encoders may move to `veryfast`, and libsvtav1 may move to 10, then to 11.
+HEVC encoders stay at `veryfast`.
+Automatic never picks any other preset, but a ServerAdmin can still fix any preset on the scale.
+The server picks the slowest allowed preset that keeps every running variant at or above the speed floor, with ADR 0044's margin.
+
+The server picks a variant's preset when its first job attempt starts.
+The variant keeps that preset for life.
+Every replacement attempt uses the same preset.
+A preset change, by Automatic or by a ServerAdmin, reaches only variants that start afterwards.
+
+Explicitly deferred:
+
+* Any move of libx265 away from `veryfast`, until libx265's seek waits are measured.
+* Any libsvtav1 preset slower than 9 under Automatic, until the seek waits of those presets are measured.
+* The rate-control choices, including any CRF values.
+* Columns for VideoToolbox (https://github.com/streamarr/streamarr-transcode-worker/issues/57[streamarr/streamarr-transcode-worker#57]) and VAAPI, QSV, AMF and RKMPP (https://github.com/streamarr/streamarr-transcode-worker/issues/14[streamarr/streamarr-transcode-worker#14]).
+
+== Consequences
+
+Every job carries a preset even while Automatic keeps fixed presets.
+A ServerAdmin changes presets in web settings, never in worker configuration.
+Automatic gives up some compression efficiency at a given bitrate to keep the speed floor and short seek waits.
+Automatic starts libsvtav1 variants at a preset where SVT-AV1 logs no warning of visual artifacts.
+Only variants that start under load use preset 10 or 11.
+A libsvtav1 encode runs slower at preset 9 than at preset 10, so a worker reaches the speed floor with fewer libsvtav1 variants.
+Until the model validates, libsvtav1 stays at preset 9.
+A worker on which only preset 10 would keep the speed floor then has no faster choice.
+
+== Rejected Alternatives
+
+* A preset setting on the worker hides each job's preset from the headroom model.
+* Each encoder's `medium` default delays the first media segment after a seek.
+* A fixed `veryfast` default ignores encoder headroom and costs more bitrate than `faster`.
+* Allowing libx264 down to `medium` lengthens seek waits.
+* Starting libsvtav1 at 10 or 11 puts every encode on a preset that warns of visual artifacts.
+* Never moving libsvtav1 to 10 or 11 lets a variant fall below the speed floor, which costs more than those artifacts.
+* Keeping `ultrafast` offers a preset at which every libx264 encode fails.
+* Running `superfast` in place of `ultrafast` shows the ServerAdmin one preset and runs another.
+* Mapping NVENC one to one onto the fastest seven names includes `p1` and puts Automatic `h264_nvenc` below FFmpeg's default.
+* Resolving Automatic per encoder backend makes the preset depend on the worker's encoder rather than only the codec family.
+* Changing a variant's preset mid-stream changes its initialization segment, which ADR 0037 refuses.
+
+== References
+
+* link:0009-h264-plus-av1-codec-strategy.adoc[ADR 0009]
+* link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]
+* link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044]
+* https://github.com/streamarr/streamarr-server/issues/497[streamarr/streamarr-server#497] — preset setting and job presets.
+* https://github.com/streamarr/streamarr-transcode-worker/pull/64[streamarr/streamarr-transcode-worker#64] — checking each initialization segment's codec string.
+* https://github.com/streamarr/streamarr-transcode-worker/pull/167[streamarr/streamarr-transcode-worker#167] — NVENC presets' VMAF against libx264 at `faster`.
+* https://trac.ffmpeg.org/wiki/Encode/H.264[FFmpeg: H.264 encoding guide]
+* https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/CommonQuestions.md[SVT-AV1: Common Questions]
+* https://gitlab.com/AOMediaCodec/SVT-AV1/-/blob/master/Docs/Parameters.md[SVT-AV1: Parameters]

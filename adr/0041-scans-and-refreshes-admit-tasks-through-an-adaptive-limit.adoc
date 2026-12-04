@@ -6,81 +6,92 @@ Accepted
 
 == Context
 
-A scan starts a task for every file it finds at once, and a refresh starts one for every movie and series.
+A scan used to start a task for every file the scan found.
+The scan started all tasks at once.
+A refresh used to start a task for every movie and series at once.
 Each task checks out database connections many times from the pool that users' requests also use.
-Threads waiting on the pool are not backpressure: a thread that waits past the connection timeout fails instead of slowing the scan.
+Threads that wait on the pool do not apply backpressure.
+A thread that waits past the connection timeout fails instead of slowing the scan.
 
-https://github.com/streamarr/streamarr-server/issues/470[#470] measured cold scans of a library of about 1,800 movies.
-In each cold scan, 760 to 1,800 requests for a connection timed out.
-Files failed enrichment, required artwork was recorded as failed, and the library ended `UNHEALTHY`.
-People browsing during the scan got errors or waited up to a minute.
-A larger pool cut the timeouts but made browsing slower.
+https://github.com/streamarr/streamarr-server/issues/470[streamarr/streamarr-server#470] reports that many connection requests timed out during a cold scan of a large library.
+Streamarr failed to enrich files.
+Required artwork failed.
+The library ended with the status `UNHEALTHY`.
+People who browsed during the scan saw errors or waited a long time.
+A larger pool reduced the timeouts but slowed browsing.
 
-How many tasks a server can run at once depends on its CPUs, its pool, TMDB's rate limit and the kind of work, and it changes during a scan.
-In https://github.com/streamarr/streamarr-server/issues/470[#470]'s prototype, admitting files through an adaptive limit left no thread waiting for a connection.
-Every file that could match matched, every required image was saved, the library ended `HEALTHY`, and browsing stayed close to its idle latency.
+The number of tasks a server can run at once depends on its CPUs, its pool, TMDB's rate limit and the kind of work.
+The number of tasks a server can run at once also changes during a scan.
+No fixed number suits every server and library.
 
 == Decision
 
-A scan admits one task per file, and a refresh admits one task per movie and series.
-An adaptive concurrency limit controls how many tasks run at once.
-The limit adjusts to the latency of admitted tasks.
-The limit uses the Gradient2 algorithm from Netflix's concurrency-limits library: it rises while latency holds steady and falls when latency rises, whichever resource is saturated.
-The thread that walks the library acquires admission before it forks the next task, so backpressure reaches the walk and started tasks do not pile up waiting for connections.
-Admission is per task; library operations have no batches.
+A scan admits one task per file that the scan processes.
+A refresh admits one task per movie and series.
+Streamarr admits each task separately.
+Library operations have no batches.
 
-Each admitted task reports exactly one outcome, which returns its admission; a missing report would leak capacity, and a second would invent it:
+An adaptive concurrency limit controls how many admitted tasks run at once.
+Streamarr adjusts the limit to the latency of admitted tasks.
+Streamarr uses the Gradient2 algorithm from Netflix's concurrency-limits library.
+Gradient2 raises the limit while latency holds steady.
+Gradient2 lowers the limit when latency rises.
+Gradient2 adjusts the limit regardless of which resource is saturated.
+The limit's tuning lives in code, not in configuration.
 
-* A task that did real processing reports its latency.
-* A task for a file skipped as already matched reports that it was ignored, because a task that returns at once says nothing about capacity.
-* A task that hit a retry or a timeout reports a drop.
-  Gradient2 reads a drop as an ordinary latency sample, so a retry or a timeout lowers the limit through the delay that it adds, not because it was reported as a drop.
+The thread that walks the library admits the next task before the thread forks the task.
+Backpressure therefore slows the thread that walks the library.
+Started tasks therefore do not pile up waiting for connections.
 
-A task keeps its admission until Streamarr records an outcome for each poster and backdrop that the task requested (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
-The task's measured latency includes that wait.
+Each admitted task reports one outcome.
+When the task reports the outcome, Streamarr frees the task's place under the limit for another task.
+Streamarr uses the latency of a task that did real work to adjust the limit.
+Streamarr does not use the latency of a task that did no real work to adjust the limit.
+For example, a task for a file that Streamarr already matched does no real work.
 
-Admission bounds the tasks in flight and does not replace TMDB's rate limiter, which still paces requests.
-The connection pool keeps its size and timeout and is not a queue for library work.
-Probes are steps that db-scheduler runs, as link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] describes, and admission does not cover them.
+A task occupies a place under the limit until Streamarr records an outcome for each poster and backdrop that the task requested.
+The task's latency therefore includes the time until Streamarr records the artwork outcomes.
 
-The walk forks admitted tasks and joins them with structured concurrency, in a `StructuredTaskScope`.
-Structured concurrency is a preview API, which the server uses with preview features enabled until JDK 28.
-Admission does not depend on it: until the server runs on JDK 27, admitted tasks fork on a virtual-thread executor and join in the order they were admitted, with the same outcomes.
-One task's failure does not cancel the scope.
-A recorded failure does not fail the operation; an unexpected failure ends admission, lets admitted tasks finish, and fails the operation, as ADR 0027 defines.
-A stop also ends admission and lets admitted tasks finish.
-After a restart, an unfinished operation runs again from the start unless a stop was stored.
-If a stop was stored, the new execution completes the stop without admitting tasks.
-The limit's tuning lives in code.
+Streamarr admits a task only if the number of tasks in flight stays within the limit.
+The adaptive limit does not replace TMDB's rate limiter.
+TMDB's rate limiter still paces requests to TMDB.
+The connection pool keeps its size and timeout.
+The pool is not a queue for library work.
+Streamarr does not apply the adaptive concurrency limit to probes.
+Probes are steps that db-scheduler runs, as link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] describes.
+
+The thread that walks the library forks and joins admitted tasks with structured concurrency once the server runs on JDK 27.
+Until the server runs on JDK 27, the thread that walks the library forks admitted tasks on virtual threads.
+Streamarr admits tasks the same way before and after the server moves to JDK 27.
+If one task fails, Streamarr does not cancel the other tasks.
+link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] defines how a recorded failure, an unexpected failure, a stop and a restart affect an operation.
+Streamarr stops admitting tasks after an unexpected failure or a stop.
+After an unexpected failure or a stop, Streamarr lets admitted tasks finish.
+
+image::diagrams/0041-admission-loop.png[The thread that walks the library admits each task under the adaptive limit before the thread forks the task. Each task uses the connection pool. Each task calls TMDB behind TMDB's rate limiter. Each task waits for its artwork outcomes. Each task then reports one outcome back to the adaptive limit. Probes run on db-scheduler outside the adaptive limit.]
 
 == Consequences
 
 * The server depends on Netflix's concurrency-limits library.
-* The current limit and the number of tasks in flight are published as metrics.
-* The limit follows the spread of latency, not a named resource.
-Background CPU work, such as image processing on a server with few CPUs, can hold it low.
-* Known cost: in https://github.com/streamarr/streamarr-server/issues/470[#470]'s prototype, an unchanged rescan was slower than today's, because tasks for files skipped as already matched teach the limit nothing and the limit stayed low.
-https://github.com/streamarr/streamarr-server/issues/470[#470] requires an unchanged rescan to be no slower than today, so the implementation must remove this cost.
-* While the server runs on JDK 27, it compiles and runs with preview features enabled.
-On JDK 25 the server needs no preview features.
-From JDK 28, the structured concurrency API is expected to be final.
+* The server publishes the current limit and the number of tasks in flight as metrics.
+* Streamarr adjusts the limit based on the spread of latency rather than a named resource.
+  Background CPU work, such as image processing on a server with few CPUs, can hold the limit low.
+* On JDK 25 the server enables no preview features.
+  From JDK 27, the server enables preview features until structured concurrency becomes final.
 
 == Rejected Alternatives
 
-* Unbounded fan-out, today's behavior — exhausts the connection pool on large libraries.
-* A fixed cap — no single number suits every server, library and kind of work.
-* Fixed-size batches with one scope per batch — each batch waits for its slowest task, and no fixed size suits every server.
-* A larger connection pool — it cut the timeouts without removing them, and browsing got slower.
-* Admission gated on TMDB backlog and pool waiters — these signals appear only after waits have formed, so admission reacted too late on rescans.
-* A staged pipeline with blocking handoffs — its database stage admitted work until the pool ran out, so threads still waited for connections and browsing slowed.
-* The Vegas limit — it takes the fastest work as its no-queue baseline and reads ordinary work as queueing.
-* Lowering the limit on every drop — Gradient2 ignores whether a sample was a drop and cannot be extended to act on one without copying it, and the delay of a retry or a timeout already lowers the limit.
-* Canceling the scope when one task fails, the API's default policy — it interrupts every running task and breaks the pooled connections that they hold.
+* Unbounded fan-out was the earlier behavior. Unbounded fan-out exhausts the connection pool on large libraries.
+* No fixed cap suits every server, library and kind of work.
+* With fixed-size batches, Streamarr would join each batch before starting the next batch. Streamarr would wait for the slowest task in each batch. No fixed size suits every server.
+* A larger connection pool reduced the timeouts but did not eliminate the timeouts. The larger pool slowed browsing.
+* The Vegas limit uses the fastest work as its no-queue baseline. The Vegas limit classifies ordinary work as queueing.
 
 == References
 
 * link:0027-library-operations-are-durable-jobs.adoc[ADR 0027: Library Operations Are Durable Jobs; a Restart Runs Them Again, and a Stop Leaves the Library Usable]
 * link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032: Media File Probe Results Are Persisted and Playback Reads Them]
-* https://github.com/streamarr/streamarr-server/issues/470[#470]: A cold scan of a large library times out database connections, fails files and artwork, and ends UNHEALTHY
+* link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039: Durable Catalog Entries Hold Metadata Edits and User Data; Library Items Hold What Scans Produce]
+* https://github.com/streamarr/streamarr-server/issues/470[streamarr/streamarr-server#470: A cold scan of a large library times out database connections, fails files and artwork, and ends UNHEALTHY]
 * https://github.com/Netflix/concurrency-limits[Netflix concurrency-limits]
 * https://openjdk.org/jeps/12[JEP 12: Preview Features]

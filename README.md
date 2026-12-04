@@ -41,7 +41,7 @@ None at present.
 - [ADR 0010: Spring Application Events for Service Decoupling](adr/0010-spring-application-events.adoc)
 - [ADR 0011: Remove MapStruct](adr/0011-remove-mapstruct.adoc) — superseded by ADR 0040
 - [ADR 0012: Filepath URI Encoding](adr/0012-filepath-uri-encoding.adoc)
-- [ADR 0013: Stream Decision Architecture](adr/0013-stream-decision-architecture.adoc)
+- [ADR 0013: The Server Decides Each Stream's Output, and a Worker Produces That Output](adr/0013-stream-decision-architecture.adoc)
 - [ADR 0014: Services Page Every List through One Shared Pager over Positions, and the GraphQL Adapter Owns Cursors](adr/0014-protocol-agnostic-pagination.adoc)
 - [ADR 0015: One Fail-Closed Policy Decides Which Titles a Profile Sees, and Hidden Titles Behave as Absent](adr/0015-authorization-profiles-and-content-controls.adoc)
 - [ADR 0016: Sessions Use Rotating Refresh Tokens and Short-Lived Signed Access Tokens](adr/0016-authentication-mechanisms-and-session-security.adoc)
@@ -98,6 +98,9 @@ None at present.
 - [ADR 0071: A Share Invitation Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-invitation-names-its-household-by-a-single-use-share-code.adoc)
 - [ADR 0083: Administration Stays in Streamarr-web, and Television and Mobile Clients Sign In, Select Profiles and Play](adr/0083-administration-stays-in-streamarr-web.adoc)
 - [ADR 0084: GraphQL Rejects Unauthenticated Requests, Including Introspection, and Development Authenticates as Production Does](adr/0084-graphql-rejects-unauthenticated-requests-in-every-environment.adoc)
+- [ADR 0086: Encodes Keep the Source's HDR Range or 10 Bits With Client, Viewer and Worker Support](adr/0086-an-encode-keeps-the-sources-hdr-range-or-10-bits-when-allowed.adoc)
+- [ADR 0087: A Source That Names No Matrix Is Read as BT.709 or BT.601 by Its Picture Size, and an H.264 Copy Names That Matrix](adr/0087-a-source-that-names-no-matrix-is-read-by-its-picture-size.adoc)
+- [ADR 0088: Each Playback Session Keeps Typed Decision Reasons That Viewers and ServerAdmins See, and a Viewer Can Share a Playback Report](adr/0088-playback-sessions-keep-typed-decision-reasons-and-viewers-share-playback-reports.adoc)
 
 ## Domain language
 

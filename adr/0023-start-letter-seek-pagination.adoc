@@ -4,61 +4,91 @@
 
 Accepted
 
-This decision was originally numbered ADR 0018. It was renumbered when Streamarr's decisions moved into one repository because another accepted decision used the same number.
-
 == Context
 
-The tvOS alphabet rail jumps to a letter, then fills the rows above the anchor with the tail of the previous letter so browsing remains continuous in both directions.
-The server prevented that in three ways:
+A library screen has an alphabet rail.
+A viewer picks a letter on the rail.
+The landing is the first item for the chosen letter.
+The client jumps to the landing.
+The client then fills the rows above the landing with the last items under the previous letter.
+A viewer can browse continuously in both directions.
+The `Library.items` connection receives the letter as the `startLetter` field of its `filter` argument.
 
-* The letter was a result-set restriction (`WHERE lower(left(title_sort, 1)) >= 'q'`).
-* A cursor-less fetch always reported `hasPreviousPage = false`.
-* Cursor validation rejected later pages that omitted the letter (`Cursor filter mismatch: startLetter`).
+The server first treated `startLetter` as a filter.
+The filter blocked the rows above the landing in three ways.
+The filter removed every item before the letter from the list.
+On the first page, the server always reported that no previous page existed.
+When the server validated a cursor, the server rejected a later page if the client omitted the letter.
+The client could still page forward after a jump to Q because the filter kept the items after Q.
+Only the rows above the landing were unreachable.
 
-Forward pagination worked because `>= 'q'` flows naturally into R, S, T.
-Only the rows above the anchor were unreachable.
+Under link:0003-keyset-pagination.adoc[ADR 0003], the server pages through lists by keyset.
+Under link:0014-protocol-agnostic-pagination.adoc[ADR 0014], the server pages through every list with one shared pager.
+Under ADR 0014, a cursor is valid only for the list and scope for which the server issued the cursor.
 
 == Decision
 
-Under TITLE sort, `startLetter` resolves a position in the unfiltered ordering — it is a seek anchor, not part of the result set's identity.
+Under TITLE sort, `startLetter` is a seek anchor, not a filter.
+The server uses the letter to choose where the first page starts in the library's full title ordering.
+The letter never changes which items the list holds.
 
-* `LetterJumpResolver` rewrites a cursor-less request as a FORWARD keyset fetch anchored at the predecessor row. `findLetterJumpPredecessor` finds that row using the complement of the landing range.
-* TITLE ordering, keyset comparisons, placement values and order-key normalization use `lower(title_sort COLLATE "C")`. Applying the collation before case folding keeps ASCII I independent of Turkish or Azeri database defaults. The index uses the same expression. Under `C`, lowercasing folds ASCII only: `É` and `é` remain distinct and sort separately.
-* Untitled items sort last in ascending TITLE order and first in descending TITLE order; the cursor and order key preserve that placement.
-* TITLE landing and predecessor predicates use half-open ranges in the normalized domain. For Q, ASC landing is `>= q` and DESC landing is `< r`; predecessor probes use the complementary bounds. These range predicates let the functional index seek directly.
-* Alphabet membership is determined from the first character of the original sort title under the `C` collation: ASCII A–Z/a–z belong to their uppercase letter; other characters, empty strings and null titles belong to HASH. Counts and non-TITLE letter filters use this same classification, rather than Unicode folding or a normalized range.
-* The existing limit+2 cursor machinery strips the anchor row, sets `hasPreviousPage`, and mints ordinary position cursors. Backward pages can therefore cross the letter boundary without letter-specific cursor logic.
-* Cursor pages never re-apply the letter under TITLE sort (`startLetterCursorPageCondition`); forward pages already imply the bound through the keyset ordering.
-* Cursor validation ignores `startLetter` under TITLE sort — clients may keep or drop the letter on cursor pages; the cursor's position wins either way.
-* Under every other sort, `startLetter` stays an equality restriction on every page and remains part of cursor identity — a letter cannot be a position in a date or runtime ordering.
-* If no predecessor exists, the request is not rewritten and `hasPreviousPage` stays false. This covers the top of the library, HASH under ASC, and Z under DESC.
-* HASH occupies two runs of the ordering: titles that sort below `a`, such as digits, and titles that sort above `z`, including every non-ASCII first character. HASH under DESC lands on the run below `a`, so its landing is `< a` and its predecessor probe is `>= a`. Titles above `z` stay at the top of the ordering and are reached by paging backward. When the view has no title below `a`, every HASH title sorts above `z`, so the jump lands at the top of the ordering, as Z does. Every landing page is therefore one contiguous range, and event placement treats the letter as an anchor rather than a membership restriction.
-* `alphabetIndex` counts are unchanged — they count titles per letter, and a seek does not change what a letter contains.
+image::diagrams/0023-letter-jump.png["Under TITLE sort, a jump to Q lands between P and Q. The first page starts at Q. The next pages follow. Previous pages include P items. The list holds every item. Cursors carry no letter. Under other sorts, including date added, the letter is a filter. Every page contains only Q items. The letter stays in the cursor."]
+
+* Under TITLE sort, the list's scope leaves out `startLetter`.
+  The client can therefore continue the same list with a cursor whether the client keeps or drops the letter on later pages.
+* The server never applies the letter to later pages that the client requests with a cursor.
+  The server uses the cursor's position to choose where each later page starts.
+* When items precede the landing page, the server reports `hasPreviousPage` as true on the landing page.
+  The page's cursors are ordinary cursors.
+  Clients can page backward into the previous letter's items through plain Relay pagination.
+  Clients need no letter-specific logic after the first page.
+* Every landing page is one contiguous run of the title ordering.
+  `#` items form two runs of the title ordering.
+  One run contains items that sort below `a`.
+  The other run contains items that sort above `z`.
+  In descending order, a `#` jump lands on the items that sort below `a`, such as items that start with a digit.
+  Items that sort above `z` stay at the top of the ordering.
+  The viewer reaches those items by paging backward.
+  When no item sorts below `a`, a descending `#` jump lands at the top of the ordering.
+* Under every other sort, `startLetter` stays a filter on every page.
+  The list's scope still includes `startLetter` under those sorts.
+  A letter cannot be a position in a date or runtime ordering.
+* The letter index does not change.
+  The letter index counts a library's items per letter.
+  A jump to a letter does not change which items belong to the letter.
 * Explicitly deferred:
-** A backfill cursor for an empty anchor page. A jump past the last title returns an empty page with `hasPreviousPage = true` but no cursor for paging backward (the Relay empty-connection gap). The alphabet rail cannot reach this case because it enables only letters with a nonzero count.
+** We defer a cursor that lets the client page backward from an empty landing page.
+   When the client jumps past the last item, the server returns an empty page.
+   The server reports `hasPreviousPage` on the empty page.
+   The page carries no cursor for paging backward.
+   The alphabet rail enables only letters with a nonzero count.
+   The viewer therefore cannot jump past the last item through the alphabet rail.
 
 == Consequences
 
-* The jump-then-backfill flow works with plain Relay pagination; the client needs no special letter handling after the first page.
-* The landing page's content is unchanged for every letter and direction except HASH under DESC, which no longer includes titles above `z`; those remain reachable backward.
-* A letter jump with rows above it costs one extra limit-1 probe query, on the same index as the landing fetch. HASH under DESC costs one more, to find whether the view has a title below `a`.
-* Alphabetic landing and predecessor predicates are index range conditions rather than first-character filters, so their work is bounded by the requested page instead of the number of titles before or after the target letter.
-
-== Follow-up
-
-The follow-up is complete.
-The tvOS test `shouldPreFetchPreviousPageOnJumpAndSetAnchor` stubs cross-letter backward pages.
-Those stubs match the server contract this ADR defines, so the test needs no rewrite.
-https://github.com/streamarr/streamarr-apple/commit/e573ddc0d701563612a88f19b91acb5bbf239255[streamarr/streamarr-apple@e573ddc] marks the stubs as that contract.
+* Every client can jump to a letter and then fill the rows above the landing through plain Relay pagination.
+* Under TITLE sort, `startLetter` cannot narrow a list to one letter's items.
+  The `startLetter` field narrows the list under every other sort.
+  The field's meaning therefore depends on the sort.
+  If the client sent a rail letter under another sort, the server would narrow the list to one letter.
+  The alphabet rail therefore belongs to TITLE sort.
+* The server starts at a position in the ordering and reads the first page after a jump.
+  The server reads any other page in the same way.
+  A jump therefore costs about as much as reading a page.
+* The web and Apple clients depend on this contract.
+  If the contract changes, both clients must change.
 
 == Rejected Alternatives
 
-* Keep restriction semantics and remove the client's prefetch — rejected because the product requires continuous browsing across the anchor.
-* Synthesize backfill client-side with a second letter-filtered query — pushes ordering reconstruction and page-boundary stitching into every client, per protocol.
-* Keep the letter in TITLE-sort cursor identity and teach clients to always resend it — validation would pass, but the pages above the anchor would still be walled off by the restriction.
-* Restrict the DESC HASH landing page to both HASH runs — the page skips every lettered title between the runs, no cursor page can reach them, and a change to a lettered title falls inside the loaded window, so clients cannot reconcile it.
-* Land DESC HASH at the top of the ordering, as Z does — the jump would open on titles above `z` rather than the digits most people mean by #.
+* Keep the filter and stop the client from filling the rows above the landing. The product must let viewers browse continuously across the landing.
+* Use a second letter-filtered query on the client to fill the rows above the landing. Every client would have to rebuild the ordering and join the pages at their boundaries.
+* Keep the letter in the TITLE-sort cursor and make clients always resend the letter. The server would validate the cursor successfully. The filter would still exclude the pages above the landing.
+* Restrict the descending `#` landing page to both runs of `#` items. The page would omit every lettered item between the runs. Clients could not reach those items through cursor pages.
+* Land a descending `#` jump at the top of the ordering, as a jump to Z does. The client would show items above `z` instead of items that start with digits. Most viewers mean digits when they choose `#`.
 
 == References
 
-* link:0014-protocol-agnostic-pagination.adoc[ADR 0014] — the MediaPage/keyset pagination this builds on.
+* link:0003-keyset-pagination.adoc[ADR 0003: Keyset Pagination Over Offset]
+* link:0014-protocol-agnostic-pagination.adoc[ADR 0014: Protocol-Agnostic Pagination]
+* https://github.com/streamarr/streamarr-server/blob/main/docs/library-contents.md[Server guide to library contents: title ordering, collation and letter membership]
+* https://github.com/streamarr/streamarr-server/pull/612[streamarr/streamarr-server#612: the Library moves to the shared pager]

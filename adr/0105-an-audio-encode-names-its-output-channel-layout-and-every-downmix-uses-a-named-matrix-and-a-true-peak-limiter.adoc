@@ -1,0 +1,103 @@
+= ADR 0105: An Audio Encode Names Its Output Channel Layout, and Every Downmix Uses a Named Matrix, and a True-Peak Limiter Holds Each Channel That a Downmix Sums
+
+== Status
+
+Accepted
+
+== Context
+
+The server decides each audio encode, and the worker runs the encode with FFmpeg (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
+With a bare channel count, FFmpeg picks the encoder's default layout for that count.
+For 3 and 4 channels, that default can move or merge channels.
+FFmpeg encoded a `quad` track to 4-channel AAC `4.0`.
+FFmpeg mixed the two rear channels into one back channel.
+FFmpeg writes AAC `2.1` and `quad` in a form that Chromium's AAC parser refuses.
+FFmpeg's AAC 7.1 is the front-wide 7.1 of ISO/IEC 14496-3.
+Apple's players play that layout with the side surrounds from the front speakers.
+FFmpeg's default downmix normalizes its matrix only for integer sample formats.
+FLAC and ALAC therefore turned dialogue down to about −11 dB.
+AAC, AC-3 and E-AC-3 went over full scale in a loud scene.
+A downmix sums channels, and a lossy codec raises the decoded peak further.
+The probe records each source track's channel layout (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+
+== Decision
+
+=== Channel layouts
+
+Every audio encode names its output channel layout, not only a channel count.
+The server names the layout in the job, and the worker encodes to that layout.
+An encode of 1 or 2 channels uses the encoder's mono or stereo layout.
+An encode of 5 to 8 channels uses the encoder's own layout for that count.
+A side pair and a back pair count as one surround pair.
+
+An audio step (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050]), or an encode that a capability entry's channel maximum caps (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049]), keeps a track's 3 or 4 channels only when the target codec carries the track's layout exactly.
+Every other encode of a 3- or 4-channel track is stereo, except a FLAC or ALAC encode under ADR 0043.
+AC-3 and E-AC-3 do not carry `3.0(back)` or `3.1` until a check on Apple hardware passes.
+Under a channel maximum of 3 or 4, a track with more channels encodes in stereo.
+Under a maximum of 5, such a track encodes in 5.0, and under a maximum of 7, an 8-channel track encodes in 5.1.
+
+An AAC encode has at most six channels, and AC-3 and E-AC-3 encode at most 5.1.
+An Opus or FLAC encode pads a `7.0` track to `7.1` with a silent low-frequency channel when that codec's capability entry accepts 8 or more channels.
+Wherever a `7.0` track cannot keep its seven channels, the track encodes in 5.0 and gains no low-frequency channel.
+Any other track of 7 or more channels encodes in AAC as 5.1, and a copied AAC 7.1 track stays a copy.
+
+=== Downmix
+
+A downmix is an audio encode whose output layout lacks a channel of the source track's layout.
+An encode that only renames a surround pair, or that pads a layout with silent channels, is not a downmix.
+That encode writes every source sample unchanged.
+
+Every downmix uses a named, unnormalized matrix instead of FFmpeg's default.
+The stereo matrix follows ITU-R BS.775 at ATSC A/52's default levels.
+The mono downmix mixes left and right at −3 dB each.
+The stereo matrix folds the low-frequency channel in only when the source has no surround channel, as in `2.1` and `3.1`.
+For an AC-3 or E-AC-3 track, the stereo and mono matrix uses the Lo/Ro levels that the track signals.
+Every job attempt of a stream session uses the same matrix.
+The stereo downmix is always Lo/Ro, never Lt/Rt.
+
+A downmix to 5.1 or 5.0 keeps the front channels and the centre and folds the surrounds into one pair.
+Every other channel folds into the nearest channel on its own side.
+A downmix of an AC-3 or E-AC-3 track mixes the samples of ADR 0043's decode.
+A worker that does not list probe version 7 downmixes with FFmpeg's default matrix.
+
+=== Limiter
+
+A downmix that only leaves channels out has no limiter.
+In every other downmix, a limiter acts only on the output channels that sum two or more source channels.
+The limiter links the two channels of a left-right pair.
+
+The limiter is a two-stage true-peak limiter at the source's own sample rate.
+No resampler touches the audio that the viewer hears.
+The ceiling is −1 dBTP when FLAC or ALAC writes the downmix, and −3 dBTP for a lossy codec.
+Each ceiling is a true-peak level on the Annex 2 filter of ITU-R BS.1770.
+The −3 dBTP ceiling is an empirical policy.
+
+=== Explicitly deferred
+
+* A night mode, a dialogue boost or other dynamic range compression for the viewer to turn on.
+ADR 0043 records the same deferral.
+
+== Consequences
+
+* AC-3 and E-AC-3 encode a `3.0(back)` or `3.1` track in stereo until the hardware check passes.
+* A 5.1 or 7.1 track loses its low-frequency channel in a stereo downmix.
+* The two-stage limiter costs worker CPU and adds lookahead delay to each downmix.
+Neither cost has been measured yet.
+
+== Rejected Alternatives
+
+* Encoding with a bare channel count — FFmpeg picks a default 3- or 4-channel layout that can move or merge channels.
+* FFmpeg's default downmix — dialogue falls to about −11 dB in FLAC and ALAC, and AAC, AC-3 and E-AC-3 go over full scale.
+* A matrix normalized by A/52's worst-case scaling — dialogue falls in every scene to protect a sum that only loud scenes reach.
+* One limiter linked across every channel — dialogue ducks for peaks in channels that the matrix never sums.
+* One ceiling for every codec — a lossy codec would go over full scale, or FLAC and ALAC would be limited more than they need.
+* An Lt/Rt stereo downmix — its surrounds cancel in mono.
+
+== References
+
+* https://www.itu.int/rec/R-REC-BS.775-4-202212-I/en[ITU-R BS.775-4: Multichannel stereophonic sound system]
+* https://www.itu.int/rec/R-REC-BS.1770[ITU-R BS.1770-5: Loudness and true-peak audio level]
+* https://www.atsc.org/atsc-documents/a522012-digital-audio-compression-ac-3-e-ac-3-standard-12172012/[ATSC A/52: Digital Audio Compression (AC-3, E-AC-3) Standard]
+* https://github.com/chromium/chromium/blob/4a84ff43ddb481a1c0035b185fe384870f5e428c/media/formats/mp4/aac.cc#L269[Chromium's AAC parser] refuses AAC channel configuration 0.
+* The server keeps a copied 3- or 4-channel track's channels in that codec's lower audio steps (https://github.com/streamarr/streamarr-server/pull/711[streamarr/streamarr-server#711]).
+* https://github.com/streamarr/streamarr-transcode-worker/pull/142[streamarr/streamarr-transcode-worker#142] implements the two-stage true-peak limiter.

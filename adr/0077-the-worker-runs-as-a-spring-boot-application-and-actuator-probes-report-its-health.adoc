@@ -1,0 +1,76 @@
+= ADR 0077: The Worker Runs as a Spring Boot Application, and Actuator Probes Report Its Health
+
+== Status
+
+Accepted
+
+== Context
+
+link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] specifies a separate repository and image for the transcode worker.
+ADR 0033 originally specified a plain Java worker process with a custom gRPC health service on a dedicated port.
+The worker therefore needed its own configuration, lifecycle and health code.
+The server already runs on Spring Boot.
+Spring Boot Actuator gives Kubernetes standard liveness and readiness probes.
+
+An orchestrator checks two aspects of a worker's health.
+The orchestrator uses the liveness probe to decide whether to restart the process.
+The orchestrator uses the readiness probe to check whether the worker can take work.
+The server dispatches jobs only through the worker session.
+The server therefore uses neither probe to decide whether to dispatch jobs.
+
+This ADR replaces ADR 0033's plain Java runtime and custom gRPC health service.
+link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035] records how the deployment secures worker sessions.
+
+== Decision
+
+The worker runs as a Spring Boot application with Actuator.
+Spring manages the worker's configuration, startup and shutdown, including the worker session and its execution resources.
+The worker build includes the HTTP runtime that Actuator needs.
+The worker build includes none of the server's authentication, persistence, GraphQL or application code.
+The worker's engine builds and runs FFmpeg.
+The engine stays independent of Spring.
+
+Actuator's liveness and readiness probes replace the custom gRPC health service.
+The liveness probe reports local process health.
+The liveness probe keeps reporting a healthy process while the server is unreachable.
+The readiness probe reports ready only after the worker finishes starting and the server accepts the worker session.
+A fully occupied worker stays ready.
+The server uses what the worker advertises on the worker session to dispatch jobs.
+The server never uses readiness to dispatch jobs.
+
+When the worker loses the worker session, the readiness probe stops reporting ready.
+The worker then stops its job attempts and exits.
+A deployment supervisor, such as a Compose restart policy or Kubernetes, starts a new worker process.
+The new worker process becomes ready once the server accepts its worker session.
+
+The worker's HTTP port serves orchestrator probes.
+The worker exposes only the Actuator endpoints that the deployment needs.
+The server never dials the worker's HTTP port, whether to control the worker, dispatch jobs or check the worker's health.
+In a mesh, the deployment keeps the orchestrator probes reachable.
+
+The server's own liveness and readiness do not depend on whether workers are available, as ADR 0033 requires.
+The server therefore stays reachable with zero workers, and workers can open worker sessions.
+
+== Consequences
+
+* The worker gains Spring Boot and an HTTP runtime.
+  The worker's packaged dependencies stay separate from the server application.
+* The worker drops its custom gRPC health code.
+  The server and the worker share one probe model.
+* The worker opens an inbound port, and only the orchestrator uses that port.
+* The worker recovers after losing the worker session only by restarting.
+  The worker keeps no state after disconnecting.
+  The server owns recovery and redispatch.
+* Developers can build and test the engine without Spring.
+
+== Rejected Alternatives
+
+* Keep a custom gRPC health service — the worker would duplicate the lifecycle and probe support that Actuator provides.
+
+== References
+
+* link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033: The Transcode Worker Is a Separate Service and Repository, and the Server Runs No FFmpeg]
+* link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035: Worker Sessions Use Plaintext gRPC, and the Mesh Secures Distributed Deployments]
+* https://github.com/streamarr/streamarr-transcode-worker/issues/3[streamarr/streamarr-transcode-worker#3: Worker extraction and standalone build]
+* https://docs.spring.io/spring-boot/reference/actuator/endpoints.html[Spring Boot Actuator endpoints and Kubernetes probes]
+* https://istio.io/latest/docs/ops/configuration/mesh/app-health-check/[Istio application health checks]

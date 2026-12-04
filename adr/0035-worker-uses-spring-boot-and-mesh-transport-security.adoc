@@ -1,4 +1,4 @@
-= ADR 0035: The Worker Uses Spring Boot and Delegates Distributed Transport Security to the Mesh
+= ADR 0035: Worker Sessions Use Plaintext gRPC, and the Mesh Secures Distributed Deployments
 
 == Status
 
@@ -6,158 +6,101 @@ Accepted
 
 == Context
 
-link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] separates the worker repository and image from the server.
-It retains application-managed mutual TLS for distributed connections, a separate localhost listener, and a plain Java worker with a custom gRPC health service.
-These choices require certificate loading, identity mapping, two listener configurations, and a separate health implementation.
+link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] lets transcode workers dial out to the server over gRPC.
+link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033] specifies a separate repository and image for the worker.
+Both ADRs originally required application-managed mutual TLS to secure distributed worker sessions.
+Application TLS made the server and the worker load certificates and private keys.
+The server had to map each certificate to a worker id.
+The server also had to run a second listener for local workers.
 
-Local installations already trust processes within the server's network namespace.
-Distributed Kubernetes installations can delegate certificate issuance, rotation, and workload authentication to a service mesh.
-Using Spring Boot lets the worker use the same Actuator probe endpoints and lifecycle support as the server.
-The goal is to remove application code for these responsibilities while preserving the worker protocol and execution behavior.
+A colocated worker shares the server's network namespace, so its traffic never leaves that namespace.
+Distributed Kubernetes installations can use a service mesh to issue and rotate certificates and authenticate workloads.
+This ADR removes the application code for those duties.
+The worker protocol stays unchanged.
+This ADR replaces ADR 0018's application mutual TLS and certificate-bound worker UUIDs.
+This ADR also replaces ADR 0018's mesh bypass and its rejection of a required mesh.
+This ADR also replaces ADR 0033's application certificates, second listener and fixed loopback bind.
+link:0077-the-worker-runs-as-a-spring-boot-application-and-actuator-probes-report-its-health.adoc[ADR 0077] records the worker's runtime and health probes.
 
 == Decision
 
-=== Worker runtime and health
+The server serves every worker call, such as the worker session and segment uploads, on one plaintext gRPC listener.
+The listener binds to loopback by default.
+The deployment configures the listener's address and port.
+The worker uses the same plaintext gRPC client in every topology.
+Streamarr has no application TLS, trust bundle or transport-mode flag.
+Streamarr does not load certificates or private keys.
+Streamarr does not map certificates to workers.
 
-Run the standalone worker as a Spring Boot application with Actuator.
-Spring manages configuration, startup, and shutdown of the worker session and its execution resources.
-The worker build includes the HTTP runtime needed for Actuator but excludes server authentication, persistence, GraphQL, and application code.
-The engine remains independent of Spring.
+image::diagrams/0035-worker-trust-boundary.png[Two topologies: a colocated worker dials the server over loopback inside one network namespace, and a distributed worker reaches the server through mesh sidecars under strict mutual TLS that admit only the worker ServiceAccount]
 
-Replace the custom gRPC health server with `/actuator/health/liveness` and `/actuator/health/readiness`.
-Liveness reports local process health and remains healthy during a server disconnection.
-Readiness requires successful initialization and an active session accepted by the server.
-A fully occupied worker remains ready.
-Session loss withdraws readiness.
-The worker then stops its active work and exits.
-A deployment supervisor, such as a Compose restart policy or Kubernetes, starts a new worker process.
-That process becomes ready once the server accepts its session.
-The session and its advertised capabilities and capacity continue to govern dispatch.
+=== Colocated workers
 
-Expose only the Actuator endpoints required by the deployment.
-The HTTP port is configurable and supports port `0` in tests.
-Kubernetes probes reach it on the Pod IP.
-The server never uses it for worker control or dispatch.
-The deployment preserves probe access when mesh policy is enabled, using Istio's probe rewriting where appropriate.
+A colocated worker shares the server's network namespace.
+The colocated worker dials the server on loopback without credentials.
+The deployment does not publish the worker-session port.
+The server trusts a caller as a worker if the caller can reach loopback inside the server's network namespace.
 
-Server liveness and readiness remain independent of worker availability.
-Tests preserve the exclusion of worker connectivity from both server probe groups.
-The server must remain reachable with zero workers so they can establish sessions.
-The existing aggregate health behavior remains in force.
+=== Distributed workers
 
-=== One application transport
+The listener binds to a non-loopback address only if the deployment explicitly chooses that address.
+The deployment must then use a service mesh that protects the worker-session port.
+The application cannot tell from its listen address whether a mesh is present.
+The deployment must therefore ensure that a mesh protects the worker-session port.
 
-Use one plaintext gRPC listener for worker sessions and segment uploads.
-It starts with the server and binds to `127.0.0.1` by default.
-The listen address and port are configurable.
-Tests may request port `0` and retrieve the bound port.
-The worker connects to its configured server endpoint through the same plaintext client in every topology.
+A distributed Kubernetes deployment uses the mesh to encrypt traffic, issue and rotate certificates, and authenticate workloads.
+The supported example uses Istio.
+The mesh intercepts every connection to the worker-session port, including connections sent directly to the server Pod's address.
+The mesh requires strict mutual TLS on that port.
+An authorization policy admits only the worker ServiceAccount to that port.
+Installing a mesh alone is not enough.
+Automatic mutual TLS neither requires peers to use mutual TLS nor limits which authenticated workloads connect.
+The mesh policies on the worker-session port leave the server's API access and orchestrator probes as the deployment configures them.
 
-Remove application TLS clients and listeners, certificate and private-key loading, trust-bundle configuration, certificate-to-worker mapping, and transport-mode flags.
-A non-loopback bind is an explicit deployment choice that requires the distributed protection described below.
-The application cannot verify that a mesh is present from its listen address.
-The deployment tests establish that boundary.
+Streamarr reads no forwarded client-certificate header and issues no worker token to recover a per-worker identity.
 
-Colocated Compose uses `network_mode: service:<server>` and connects to `127.0.0.1` without credentials.
-It does not publish the worker-session port.
-A colocated Kubernetes worker may share the server's Pod under the same trust rule.
-Callers that can reach loopback within that network namespace are trusted as workers.
+=== Worker identity
 
-=== Distributed Kubernetes transport
-
-Use Istio for the supported distributed deployment example.
-Both server and worker traffic pass through its data plane.
-The worker-session port must remain intercepted, including connections sent directly to the server Pod IP.
-Require `PeerAuthentication` in `STRICT` mode for that workload port.
-Require an `AuthorizationPolicy` that admits only the dedicated worker ServiceAccount identity to that port.
-Worker-port rules must preserve the server's separately configured API access and orchestrator probes.
-Installing Istio alone is insufficient because automatic mutual TLS does not require peers to use it or restrict which authenticated workloads may connect.
-
-The mesh owns certificate issuance, rotation, encryption, and workload authentication.
-Streamarr does not consume forwarded certificate headers such as XFCC or add a token or authentication service to recover certificate-bound worker ids.
-Retire the standalone distributed-Compose example that mounts application TLS credentials.
-Ordinary colocated Compose remains certificate-free.
-
-=== Worker identity and ownership
-
-An authorized worker ServiceAccount establishes membership in the worker trust boundary.
-The worker's configured UUID identifies an instance within that boundary.
-Kubernetes may supply the Pod UID as this value.
-It is a claim made by the worker and is not cryptographically bound to a particular pod.
-
+An authorized worker ServiceAccount makes a workload a member of the worker trust boundary.
+The worker UUID identifies one worker instance inside that boundary.
+The worker UUID is a claim, not a credential.
+Nothing binds the UUID cryptographically to a Pod.
 Authorized workers share trust.
-A worker that presents another worker's UUID can replace that connection and abandon its jobs.
-The deployment therefore grants the worker ServiceAccount only to workloads trusted with that authority.
-Retain UUID validation, registration, boot ids, connection ownership, attempt fencing, capability checks, capacity management, and bounded uploads.
-Disconnected or replaced connections cannot publish stale results or segments.
-
-=== Extraction and delivery
-
-Start the worker extraction PR from the reviewed integration revision while the transport change proceeds in parallel.
-Preserve history, record the source revision and path mapping, and move the FFmpeg buildpack, runtime lock, notices, and smoke tests together.
-Establish the Spring Boot build and Actuator behavior in the worker repository.
-Reconcile later worker changes from the server before cutover.
-
-The server owns and publishes `buf.build/streamarr-org/transcode`.
-The worker pins its published Java SDK with the probe operation and result-version capability verified by an independent consumer build.
-It keeps no copied proto or shared engine dependency.
-
-Extracting the baseline does not wait for mesh implementation.
-Remove worker TLS in a focused follow-up once the standalone build is green.
-Review the corresponding server listener and deployment changes together.
-Publish an immutable worker image and verify it before switching server tests and deployments to that image and deleting the server's worker sources.
-The cutover includes all applicable fixes made after the extraction revision.
-
-=== Required evidence
-
-Write failing behavior tests before changing application behavior.
-Preserve existing registration, probe, playback, cancellation, disconnect, replacement, and recovery coverage when replacing TLS fixtures and health transport.
-Application tests prove certificate-free operation, default loopback isolation, explicit network binding, Actuator state transitions, and server readiness with zero workers.
-
-Real Istio deployment tests prove an authorized worker can register, probe media, and produce a playable segment.
-They also prove a meshed workload with the wrong ServiceAccount is denied and an unmeshed plaintext client is denied through both the Service and direct Pod IP.
-Run these checks against the shipped manifests and verify that server and worker probes still function.
-Configuration inspection alone does not satisfy these tests.
-Record the production and test line changes in the transport implementation PRs.
+A worker that presents another worker's UUID can replace the other worker's connection.
+The worker that presents the UUID can also abandon the other worker's jobs.
+The deployment therefore grants the worker ServiceAccount only to workloads that the deployment trusts to replace another worker's connection and abandon that worker's jobs.
+The server still fences stale and replaced connections by worker UUID, boot id and connection ownership, as ADR 0018 requires.
 
 Explicitly deferred:
 
-* Additional service-mesh deployment examples.
-* Per-worker cryptographic identity within an authorized worker ServiceAccount.
-* Multiple server replicas and durable playback recovery.
-* Direct object-storage access and worker-to-client segment delivery.
+* Mesh examples other than Istio.
+* Per-worker cryptographic identity inside the worker ServiceAccount.
+* Workers on another host outside a service mesh, which https://github.com/streamarr/streamarr-server/issues/509[streamarr/streamarr-server#509] tracks.
 
 == Consequences
 
-* The worker gains Spring Boot and an HTTP runtime for standard lifecycle and Actuator support.
-Its packaged dependencies remain isolated from the server application.
-* Application certificate handling, duplicate transport paths, and custom gRPC health code are removed.
-* Local Compose requires no mesh or certificates.
-Distributed Kubernetes requires an enforced mesh policy and administrators who maintain that policy.
-* Access to the worker port grants worker authority.
-Misconfigured interception or authorization can expose that authority beyond the intended workloads.
-* This ADR supersedes ADR 0018's application-managed mutual TLS, certificate-bound worker UUIDs, mesh bypass, and rejection of a required mesh for distributed deployments.
-Its live playback authority, outbound sessions, media references, contract rules, and connection fencing remain in force.
-* This ADR supersedes ADR 0033's plain Java runtime, custom gRPC health protocol, dual listeners, fixed-only plaintext bind, application certificates, and certificate-based image tests.
-It also permits extraction to begin before the transport replacement is complete.
-The separate repository and image, server execution boundary, media mounts, single server replica, and final image cutover remain in force.
+* The server and the worker handle no certificates and use only one transport path.
+* A colocated Compose installation needs no mesh and no certificates.
+* A distributed Kubernetes installation needs an enforced mesh policy.
+  The installation's administrators maintain that policy.
+* Any caller admitted to the worker-session port has worker authority.
+  A misconfigured interception or authorization policy exposes that authority beyond the intended workloads.
+* Any authorized worker can take over another authorized worker's connection.
+  Per-worker cryptographic identity would prevent workers from taking over other workers' connections.
+  This ADR defers per-worker cryptographic identity.
 
 == Rejected Alternatives
 
-* Retaining application TLS alongside a mesh mode keeps the certificate and transport branches that this decision removes.
-* Requiring a mesh for colocated Compose adds infrastructure to an installation whose worker traffic stays within one network namespace.
-* Trusting XFCC headers or introducing worker tokens recreates an application identity path when the deployment already controls admission to the worker port.
-* Keeping a custom gRPC health server duplicates lifecycle and probe support available through Actuator.
-* Waiting for the mesh replacement before opening the extraction PR delays the independent worker build without reducing the need to reconcile later changes.
+* Keep application TLS beside a mesh mode — Streamarr would keep the certificate and transport branches that this decision removes.
+* Require a mesh for colocated Compose — the deployment would need more infrastructure where worker traffic never leaves one network namespace.
+* Trust forwarded client-certificate headers or add worker tokens — Streamarr would recreate an application identity path when the deployment already controls which callers it admits to the worker-session port.
 
 == References
 
 * link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018: Live Playback Authority and Outbound Transcode Workers]
 * link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033: The Transcode Worker Is a Separate Service and Repository, and the Server Runs No FFmpeg]
-* https://github.com/streamarr/streamarr-server/issues/338[Epic: Run the transcode worker as a separate service and repository]
-* https://github.com/streamarr/streamarr-transcode-worker/issues/3[Worker extraction and standalone build]
-* https://docs.spring.io/spring-boot/reference/actuator/endpoints.html[Spring Boot Actuator endpoints and Kubernetes probes]
+* link:0077-the-worker-runs-as-a-spring-boot-application-and-actuator-probes-report-its-health.adoc[ADR 0077: The Worker Runs as a Spring Boot Application, and Actuator Probes Report Its Health]
+* https://github.com/streamarr/streamarr-server/issues/338[streamarr/streamarr-server#338: Run the transcode worker as a separate service and repository]
 * https://istio.io/latest/docs/concepts/security/[Istio security]
 * https://istio.io/latest/docs/reference/config/security/peer_authentication/[Istio PeerAuthentication]
 * https://istio.io/latest/docs/reference/config/security/authorization-policy/[Istio AuthorizationPolicy]
-* https://istio.io/latest/docs/ops/configuration/mesh/app-health-check/[Istio application health checks]

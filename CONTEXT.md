@@ -395,7 +395,6 @@ _Avoid_: encoder frame grid, audio snap
 **Probed start**:
 The start time that FFmpeg reports for a track's stream, in media time.
 The probed start is the time of the first sample that decoding keeps: the time of the track's first packet plus any samples that the container tells the decoder to skip.
-The worker reads the probed start from the source, and no probe report carries the probed start.
 _Avoid_: first packet time (which leaves out the skipped samples), stream start, start time (unqualified; the container's start time is media time zero)
 
 **Lossless encode**:
@@ -603,7 +602,8 @@ _Avoid_: finished, done, success
 **Subtitle extraction attempt**:
 One dispatch of a media file's subtitle extraction to a worker.
 The attempt extracts each listed text subtitle track of the media file, whether the track is inside the file or is a subtitle file beside the file.
-The worker sends the attempt's subtitle documents, fonts and track results in one report call (ADR 0113).
+The worker sends the attempt's subtitle documents, fonts and result in one report call (ADR 0113).
+The attempt's result holds one result for each track, or one failure when the worker judged no track.
 An attempt that the server canceled has no report.
 _Avoid_: extraction job (the durable job that an attempt runs), job attempt (one dispatch of a variant's job), extraction run
 

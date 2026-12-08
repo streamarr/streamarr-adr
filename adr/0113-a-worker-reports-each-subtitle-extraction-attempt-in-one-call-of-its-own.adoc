@@ -1,0 +1,96 @@
+= ADR 0113: A Worker Reports Each Subtitle Extraction Attempt in One Call of Its Own, and Subtitle Extraction Has Its Own Capacity
+
+== Status
+
+Accepted
+
+== Context
+
+A worker extracts a media file's text subtitle tracks into subtitle documents and delivers the media file's fonts (link:0112-a-subtitle-extraction-writes-each-text-tracks-documents-and-delivers-the-media-files-fonts.adoc[ADR 0112]).
+A subtitle document or a font can be longer than the server accepts in one message of a call.
+
+A worker session carries only commands and short events (link:0062-a-worker-sends-each-probe-report-in-a-call-of-its-own.adoc[ADR 0062]).
+A worker sends each probe report in a call of its own, and the server reads a whole probe report into memory before the server decodes the report.
+A worker uploads each media segment in a call of its own, and those calls serve viewers who are waiting (link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037]).
+
+Each worker grants a separate capacity for each kind of probe work (link:0074-workers-grant-probe-capacities-and-playback-probes-go-first.adoc[ADR 0074]).
+The keyframe packet scan capacity is 0 while any job attempt runs.
+
+Before this decision, the worker reports the lines that a track lost in extraction only in a log line and a metric, so the server never learns of the loss.
+
+== Decision
+
+image::diagrams/0113-one-report-call.png["The worker session carries the commands. The server sends a start command only within the worker's subtitle extraction capacity, and the worker answers a cancel command with a short event on the worker session, never with a report call. One report call from the worker to the server carries everything of the attempt: each subtitle document, each font and the attempt's result. The attempt's result holds one result for each track, or one failure when the worker judged none of the tracks. A track's result says that the worker extracted the track, with its cue count and its lost lines by reason, or says why the track failed. The server keeps the documents and the fonts only from a report that the server accepted, and accepts the call only from the worker session that carried the start command. The worker makes at most one report call for each attempt and sends no report twice. The report call is apart from the worker session, the segment uploads and the probe report calls"]
+
+=== The worker reports each attempt in one call of its own
+
+A subtitle extraction attempt is one dispatch of a media file's subtitle extraction to a worker.
+The worker sends everything of one attempt in one report call: the subtitle documents, the fonts and the attempt's result.
+The attempt's result holds one result for each track, or one failure when the worker judged none of the tracks.
+The report call is a call of its own, apart from the worker session, the segment uploads and the probe report calls.
+The call streams each document and each font, because either can be longer than one message.
+
+The call lets the server write each document to disk as the document's data arrives.
+The server accepts a report only after the report's result has arrived, and keeps documents and fonts only from a report that the server accepted.
+
+The report call follows the rules of ADR 0062's probe report call.
+The worker makes at most one call for each attempt and never sends a report twice.
+The worker answers a cancel command with a short event on the worker session, never with a report call.
+The event says that the attempt ended without a report.
+The worker sends the same event after a report call that ended without the server's answer.
+The server keeps an accepted report even when the worker never received the answer.
+The worker makes the call only while the worker session that carried the attempt's start command is live.
+The server accepts the call only from that worker session.
+
+The server owns the limits of an extraction: the tracks of one attempt, the bytes of one data chunk, and the length of a font's file name and media type.
+The server may also limit a document's length, and separately a font's length, because a font can be far longer than a document.
+The server states its limits when the server accepts a worker session, so the server can change a limit without a new worker.
+
+=== Each track has its own result
+
+The worker judges each track on the track's own output.
+A track's result says that the worker extracted the track, or why the track failed.
+One track's failure never fails another track.
+A track that proves to be an image subtitle track fails alone, and so does a track with a document longer than the server's limit.
+
+A damaged track is a track whose WebVTT document lacks lines of the source track.
+A damaged track is an extracted track, never a failed track.
+The result of an extracted track reports the track's cue count and, by reason, the number of lines that the track lost.
+
+=== A worker advertises extraction versions and grants an extraction capacity
+
+A worker advertises the subtitle extraction versions that the worker runs (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+The server sends an attempt only to a worker that advertises the attempt's version.
+When a later version changes a rule, the server can tell which stored documents an earlier version wrote.
+
+Each worker grants a subtitle extraction capacity, apart from the probe capacities of ADR 0074.
+The capacity is the number of attempts that the worker runs at once, and the server never sends an attempt beyond the capacity.
+The server offers a file's subtitle tracks as soon as extraction finishes during playback (link:0097-clients-draw-subtitles-in-their-own-layer-and-the-server-falls-back-to-webvtt-renditions-and-burn-in.adoc[ADR 0097]), so extraction must run beside job attempts.
+
+The worker never changes the subtitle extraction capacity during a worker session.
+A worker whose capacity is in use refuses an attempt, and the server then keeps the extraction queued.
+
+=== Explicitly deferred
+
+* A limit on the fonts of one report taken together.
+* An event that changes the subtitle extraction capacity during a worker session.
+
+== Consequences
+
+* The server learns how many lines each track lost, although no viewer sees a label.
+* No command or event waits behind a subtitle document or a font.
+* The server keeps nothing of an attempt whose report the server did not accept, so another attempt must read the file again.
+* A subtitle extraction can run while the worker serves playback, and takes CPU and disk reads beside the job attempts.
+
+== Rejected Alternatives
+
+* Sending the documents in segment upload calls — a segment upload belongs to a stream session's job attempt, and an extraction has neither.
+* Sending the report in the probe report call — a probe report is one message that the server holds in memory, and a document goes to disk.
+* One upload call per document and a session event for the results — the server would have to match messages across two streams.
+* Reporting lost lines only in a log line and a metric — the server would not learn which track lost lines.
+* Failing the whole extraction for one damaged track — every other track of the file would be lost.
+* Sharing the keyframe packet scan capacity — extraction would wait until playback ends.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/60[streamarr/streamarr-server#60] (subtitle extraction) and https://github.com/streamarr/streamarr-server/pull/1026[streamarr/streamarr-server#1026] (the worker contract)

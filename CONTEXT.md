@@ -408,7 +408,7 @@ An audio encode that writes every decoded sample unchanged, such as a FLAC or AL
 _Avoid_: lossless for any FLAC or ALAC output
 
 **PCM bitrate**:
-The sample rate × the written bit depth × the channel count of an audio output: the bitrate of its samples before any compression. A FLAC or ALAC encode without a measurement counts 65 % of its PCM bitrate in a variant's cost, and the full PCM bitrate in its peak (ADR 0115).
+The sample rate × the written bit depth × the channel count of an audio output: the bitrate of its samples before any compression. A FLAC or ALAC encode without a measurement counts a fixed share of its PCM bitrate in a variant's cost, and the full PCM bitrate in its peak (ADR 0115).
 _Avoid_: raw bitrate, uncompressed bitrate
 
 **Media segment**:

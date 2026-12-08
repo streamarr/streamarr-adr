@@ -1,0 +1,91 @@
+= ADR 0115: A FLAC or ALAC Encode Counts Its PCM Bitrate Until a Measurement Replaces It, and FLAC Takes a Default Track of 7 or More Channels Under a 6- or 7-Channel Entry
+
+== Status
+
+Accepted
+
+== Context
+
+The server encodes audio tracks to FLAC and ALAC (link:0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc[ADR 0043]).
+A FLAC or ALAC encode has no target bitrate.
+The size of the encode follows the decoded audio.
+
+Every variant's cost and `BANDWIDTH` count the stream session's largest audio rendition (link:0054-workers-measure-each-stream-bitrate-and-a-copy-advertises-its-measured-peak.adoc[ADR 0054]).
+RFC 8216 defines `BANDWIDTH` as a variant's peak segment bit rate.
+So the server needs an average and a peak for each FLAC or ALAC encode before the encode runs.
+ADR 0054's bitrate scan measures some FLAC encodes, and no ALAC encode.
+
+A FLAC capability entry for HLS states how many channels the client accepts (link:0049-capability-declarations-list-entries-and-an-output-fits-one-entry.adoc[ADR 0049]).
+E-AC-3, AC-3 and AAC encodes keep at most 5.1 (link:0105-an-audio-encode-names-its-output-channel-layout-and-every-downmix-uses-a-named-matrix-and-a-true-peak-limiter.adoc[ADR 0105]).
+
+== Decision
+
+[[decision-bit-depth]]
+=== A FLAC or ALAC encode writes 16 or 24 bits
+
+A FLAC or ALAC encode of an integer track of up to 16 bits writes 16 bits.
+An encode of an integer track of 17 to 24 bits writes 24 bits, with zero low bits added.
+An encode of an integer track of up to 24 bits keeps every sample.
+An encode of float or 32-bit PCM writes 24 bits and is not a lossless encode.
+An encode of decoded lossy audio writes 16 bits with dither.
+A downmix of a 24-bit lossless track writes 24 bits.
+A downmix of a 16-bit lossless track writes 16 bits with dither.
+
+[[decision-count]]
+=== An encode without a measurement counts 65 % of its PCM bitrate
+
+An encode's PCM bitrate is the sample rate × the written bit depth × the channel count.
+For a file with a lossless track, ADR 0054's bitrate scan measures the FLAC encode of each audio track.
+Each measured encode uses the layout, the written bit depth and the sample rate that the encode writes under no capability limit.
+When the server holds that measurement for the same output, the FLAC encode counts the measured average and the measured peak.
+Every other FLAC or ALAC encode counts 65 % of its PCM bitrate, plus its framing.
+A downmix therefore counts 65 %, because no measurement describes the downmix.
+An ALAC encode never takes its count from a FLAC measurement.
+
+[[decision-peak]]
+=== A segment can hold one more frame than its interval, and an unmeasured peak is the full PCM bitrate
+
+A FLAC encode writes frames of the sample rate ÷ 20 samples, rounded down, so each frame lasts about 50 ms.
+An ALAC encode writes frames of 4,096 samples.
+A segment of a FLAC or ALAC encode can hold the audio of the segment's interval plus one encoded frame.
+Without a measurement, the server counts each segment of the encode as the segment's interval plus one frame at the full PCM bitrate, plus the segment's framing.
+FLAC and ALAC store a frame that does not compress as plain samples, so the PCM bitrate bounds every frame.
+
+[[decision-bandwidth]]
+=== A FLAC or ALAC encode adds its own peak to `BANDWIDTH`
+
+An encoded variant, or a copy without a measured peak, advertises `BANDWIDTH` as 1.2 × `AVERAGE-BANDWIDTH` (link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044]).
+When an audio rendition of the stream session is a FLAC or ALAC encode, such a variant's `BANDWIDTH` is instead 1.2 × the variant's `AVERAGE-BANDWIDTH` without the audio, plus the largest peak among the audio renditions.
+For that rule, a copied rendition's peak is its measured peak when the server holds one.
+Every other rendition's peak is 1.2 × its counted bitrate.
+The rendition with the largest peak can differ from the rendition with the largest count.
+
+[[decision-flac-channels]]
+=== FLAC takes a default track of 7 or more channels under a 6- or 7-channel entry
+
+When the server cannot copy the default track, the server encodes the default track to FLAC if a FLAC capability entry for HLS accepts the channel count of the layout that the FLAC encode writes.
+The server also encodes a default track of 7 or more channels to FLAC when a FLAC capability entry for HLS accepts at most 6 or 7 channels.
+ADR 0105 picks the downmix that fits the entry: 7.1 becomes 5.1, 7.0 becomes 5.0, and 6.1 becomes 5.1 under a 6-channel entry.
+The FLAC encode keeps the channels that an E-AC-3, AC-3 or AAC encode would keep, without lossy compression.
+The server encodes a default track of 6 or fewer channels to FLAC only when the FLAC entry accepts the channel count of the FLAC layout.
+Under an entry's channel maximum, a FLAC encode of a 3- or 4-channel track can keep fewer channels than the lossy encode keeps.
+
+== Consequences
+
+* An unmeasured stereo FLAC encode at 48 kHz and 16 bits counts about 1,000 kb/s, against 128 kb/s for a stereo AAC track.
+Such an encode can become the largest audio rendition and raise every variant's cost and `BANDWIDTH`.
+* An unmeasured encode can push the stream session to a lower audio step (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050]) sooner than the encode's real size needs.
+
+== Rejected Alternatives
+
+* Counting every FLAC or ALAC encode at its full PCM bitrate — FLAC of film audio averaged at most 53 % of that bitrate.
+* A peak below the PCM bitrate — a segment of decoded white noise reached 94 % of the PCM bitrate.
+* Counting an ALAC encode as its FLAC measurement plus 5 % — ALAC of synthetic tones and noise wrote 34 to 39 % more than FLAC.
+* `BANDWIDTH` as 1.2 × `AVERAGE-BANDWIDTH` beside a FLAC or ALAC encode — 1.2 × 65 % covers only 78 % of the PCM bitrate.
+* The lossy encode at the same channel count for a default track of 7 or more channels under a 6- or 7-channel FLAC entry — FLAC keeps those channels without lossy compression.
+
+== References
+
+* https://github.com/streamarr/streamarr-adr/blob/a63df03e971f2f34b7f058ae6633c99dd7349069/adr/0043-audio-tracks-and-text-subtitles-are-hls-renditions.adoc#evidence-lossless-size[Measured sizes of FLAC and ALAC encodes]
+* https://github.com/streamarr/streamarr-server/issues/503[streamarr/streamarr-server#503] (audio renditions)
+* https://www.rfc-editor.org/rfc/rfc8216#section-4.3.4.2[RFC 8216 §4.3.4.2]

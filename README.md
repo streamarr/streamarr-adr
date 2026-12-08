@@ -138,6 +138,7 @@ None at present.
 - [ADR 0111: A Client That Needs IDR Keyframes Gets a Copy Only When Every Keyframe Is Known to Be IDR](adr/0111-a-client-that-needs-idr-keyframes-gets-a-copy-only-when-every-keyframe-is-idr.adoc)
 - [ADR 0112: A Subtitle Extraction Writes Each Text Track's Documents in UTF-8 and Media Time, and Delivers the Media File's Fonts](adr/0112-a-subtitle-extraction-writes-each-text-tracks-documents-and-delivers-the-media-files-fonts.adoc)
 - [ADR 0113: A Worker Reports Each Subtitle Extraction Attempt in One Call of Its Own, and Subtitle Extraction Has Its Own Capacity](adr/0113-a-worker-reports-each-subtitle-extraction-attempt-in-one-call-of-its-own.adoc)
+- [ADR 0114: A Rendition's Name Is the Track's Title When the Title Is Unique, and Otherwise the Server Builds the Name From the Language and the Flags](adr/0114-a-renditions-name-is-the-tracks-unique-title-or-the-language-and-the-flags.adoc)
 
 ## Domain language
 

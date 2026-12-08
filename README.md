@@ -139,6 +139,7 @@ None at present.
 - [ADR 0112: A Subtitle Extraction Writes Each Text Track's Documents in UTF-8 and Media Time, and Delivers the Media File's Fonts](adr/0112-a-subtitle-extraction-writes-each-text-tracks-documents-and-delivers-the-media-files-fonts.adoc)
 - [ADR 0113: A Worker Reports Each Subtitle Extraction Attempt in One Call of Its Own, and Subtitle Extraction Has Its Own Capacity](adr/0113-a-worker-reports-each-subtitle-extraction-attempt-in-one-call-of-its-own.adoc)
 - [ADR 0114: A Rendition's Name Is the Track's Title When the Title Is Unique, and Otherwise the Server Builds the Name From the Language and the Flags](adr/0114-a-renditions-name-is-the-tracks-unique-title-or-the-language-and-the-flags.adoc)
+- [ADR 0115: FLAC and ALAC Encodes Write 16 or 24 Bits, Count Their PCM Bitrate Until Measured and Step to 48 kHz First, and FLAC Takes a 7-or-More-Channel Default Track Under a 6- or 7-Channel Entry](adr/0115-flac-and-alac-encodes-write-16-or-24-bits-count-their-pcm-bitrate-step-to-48-khz-first-and-flac-takes-7-or-more-channels.adoc)
 
 ## Domain language
 

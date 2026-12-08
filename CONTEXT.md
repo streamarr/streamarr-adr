@@ -363,8 +363,30 @@ An alternate HLS track, such as one audio language or one text subtitle track. T
 _Avoid_: variant, audio variant, alternate stream, track (unqualified)
 
 **Subtitle layer**:
-A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. A client without one gets WebVTT renditions and burned-in image subtitles (ADR 0097).
+A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS or SSA track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
+
+**Subtitle document**:
+One text subtitle track written as one whole document of UTF-8 text, with cue times in media time.
+A subtitle extraction writes a WebVTT document for every text track, and also an original document for a SubRip, ASS or SSA track (ADR 0112).
+The server stores each subtitle document on disk.
+The server cuts a WebVTT document into the WebVTT segments of each stream session.
+_Avoid_: subtitle file (a file beside the media file, which is a subtitle track of that media file), WebVTT segment (one media segment's part of a WebVTT document), subtitle data, sidecar
+
+**Original document**:
+The subtitle document that keeps a SubRip, ASS or SSA track in the track's own format, with the track's styling, for a client's subtitle layer (ADR 0112).
+A SubRip track has a SubRip original document, and an ASS or SSA track has an ASS original document.
+A WebVTT or mov_text track has no original document, so the track's WebVTT document is the track's only subtitle document.
+An original document is not a copy of the source's bytes: the worker writes UTF-8 text, repairs the character set and puts the cue times in media time.
+_Avoid_: source subtitle, raw subtitle, source bytes (the worker rewrites the text), sidecar
+
+**Font**:
+An attachment of a media file that holds a font, such as a font that a Matroska file carries for its ASS or SSA tracks.
+A font belongs to the media file, never to one track.
+A subtitle extraction that delivers an ASS original document also delivers every font of the media file.
+The server sends the fonts to a client's subtitle layer with an ASS or SSA track, so the layer draws the track in the fonts that the track names (ADR 0112).
+A font file beside the media file or beside a subtitle file is not a font in this sense, and no subtitle extraction delivers one.
+_Avoid_: attachment (unqualified), embedded font, typeface, font file
 
 **Audio frame grid**:
 The start times of an encoded audio rendition's frames, at its encoder's frame length and sample rate, counted from the default track's first sample: the copy's own first sample when the session copies the default track, and the track's probed start when the session encodes it. Every job attempt puts each audio encode's frames on that rendition's grid, allowing for the encoder's fixed delay, so consecutive job attempts meet without a gap or an overlap. A copied track keeps its own frames, and the producer never moves it (ADR 0043).
@@ -572,6 +594,13 @@ _Avoid_: encoder capability, codec
 An active job attempt whose delivered segments the server has accepted, after either clean source exhaustion or planned completion at the advertised end (ADR 0037, ADR 0064). Planned completion establishes no end of the source; a source-exhausted attempt can leave advertised segments for the server to recover.
 _Avoid_: finished, done, success
 
+**Subtitle extraction attempt**:
+One dispatch of a media file's subtitle extraction to a worker.
+The attempt extracts each listed text subtitle track of the media file, whether the track is inside the file or is a subtitle file beside the file.
+The worker sends the attempt's subtitle documents, fonts and track results in one report call (ADR 0113).
+An attempt that the server canceled has no report.
+_Avoid_: extraction job (the durable job that an attempt runs), job attempt (one dispatch of a variant's job), extraction run
+
 ### Encoding load
 
 **Pixel rate**:
@@ -607,7 +636,7 @@ _Avoid_: speed, quality setting, profile (a codec profile is a different fact)
 ### Worker capacity
 
 **Capacity**:
-The number of probes of one kind that a worker accepts at once: playback probes, background probes, or keyframe packet scans and bitrate scan chunks. Each worker grants its own capacities, and the server never sends a probe beyond a granted capacity (ADR 0074). A capacity of 0 accepts nothing of that kind. Job attempts have no capacity: encoder headroom decides which encodes run, and the worker's memory budget only guards against runaway output (ADR 0044, ADR 0037).
+The number of probes of one kind, or the number of subtitle extractions, that a worker accepts at once. The kinds of probe are playback probes, background probes, and keyframe packet scans together with bitrate scan chunks. Each worker grants its own capacities, and the server never sends a probe or a subtitle extraction beyond a granted capacity (ADR 0074, ADR 0113). A capacity of 0 accepts nothing of that kind. Job attempts have no capacity: encoder headroom decides which encodes run, and the worker's memory budget only guards against runaway output (ADR 0044, ADR 0037).
 _Avoid_: limit (unqualified), quota, concurrency, playback slots, job slots
 
 **Playback probe**:

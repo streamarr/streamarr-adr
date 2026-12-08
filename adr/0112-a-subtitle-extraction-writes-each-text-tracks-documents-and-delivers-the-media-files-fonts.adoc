@@ -1,0 +1,90 @@
+= ADR 0112: A Subtitle Extraction Writes Each Text Track's Documents in UTF-8 and Media Time, and Delivers the Media File's Fonts
+
+== Status
+
+Accepted
+
+== Context
+
+A durable job extracts every text subtitle track of a media file to WebVTT, once per media file, and a worker runs the job (link:0097-clients-draw-subtitles-in-their-own-layer-and-the-server-falls-back-to-webvtt-renditions-and-burn-in.adoc[ADR 0097]).
+A client's subtitle layer draws each text track from the track's original data, and ADR 0097 has the server send that data.
+
+A track inside a container is not a document that a client can read, and the server runs no FFmpeg (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+An ASS or SSA track often names fonts that the track's Matroska file carries as attachments.
+
+FFmpeg drops every cue that is not valid UTF-8.
+When a track loses more than two thirds of its cues, FFmpeg exits with an error, and that error would fail every track of the file.
+
+== Decision
+
+image::diagrams/0112-one-extraction-every-output.png["A media file holds text subtitle tracks and fonts, and subtitle files can lie beside the media file. One extraction on a worker covers every text track, converts each cue or line that is not valid UTF-8 and puts every cue time in media time. The extraction writes three outputs. The WebVTT document of every text track becomes WebVTT renditions, because the server cuts the document into each stream session's WebVTT segments. The original document of a SubRip, ASS or SSA track goes to a client's subtitle layer as the worker wrote the document. Every font of the media file goes to the layer with an ASS original document, so the layer draws an ASS or SSA track in the fonts that the track names. A WebVTT or mov_text track has no original document"]
+
+=== One extraction writes every subtitle document of the media file
+
+One subtitle extraction covers every text track of the media file: each track inside the file and each subtitle file beside the file.
+A subtitle document is one track written as one whole document: UTF-8 text with cue times in media time.
+For every track, the worker writes one WebVTT document.
+For a SubRip, ASS or SSA track, the worker also writes an original document, which keeps the track in the track's own format with the track's styling.
+A WebVTT or mov_text track has no original document.
+A WebVTT document already keeps everything that a WebVTT track holds, and mov_text has no document form outside its container.
+One extraction writes both documents, because a second job for the original documents would read the whole file again.
+
+Because every subtitle document is UTF-8 text in media time, the server and the clients never repair a character set or shift a timeline.
+The server stores each subtitle document on disk, never in PostgreSQL.
+The server cuts a WebVTT document into each stream session's WebVTT segments, because the segment list differs between stream sessions.
+
+For a client with a subtitle layer, the server sends an original document as the worker wrote the document.
+The server never converts ASS or SSA styling for such a client.
+
+=== The extraction delivers the media file's fonts
+
+A font is an attachment of the media file that holds a font.
+An extraction that delivers an ASS original document also delivers every font of the media file.
+The server sends those fonts to a client's layer with an ASS or SSA track, so the layer draws the track in the fonts that the track names.
+
+A font belongs to the media file, never to one track.
+An ASS track names a font by its family name, and only the font's own name tables say which attachment holds that family.
+libass reads those tables itself when the layer hands libass every font.
+
+The worker sends each font's bytes unchanged and never parses a font.
+The server and the layer decide whether a font is well formed, so a change to that answer needs no new extraction.
+A font that the worker cannot read, or that is longer than the server accepts, fails alone and never fails a track or another font.
+The layer then draws the styles that name the font in another font.
+
+=== The worker repairs each line's character set before FFmpeg reads the line
+
+Before FFmpeg reads a SubRip cue or an ASS or SSA line that is not valid UTF-8, the worker converts that cue or line to UTF-8.
+The worker judges each cue and each line on its own, so a cue or a line of valid UTF-8 keeps its bytes.
+The worker chooses the source code page by the track's language.
+The worker uses windows-1252 when the language is unknown or has no code page of its own.
+A byte that the code page leaves undefined becomes U+FFFD, the replacement character, so the repair drops no cue.
+The original document carries the repaired text.
+
+FFmpeg itself decodes a subtitle file that starts with a UTF-16 byte order mark.
+The worker therefore does not repair such a file.
+
+=== Explicitly deferred
+
+* How the server sends a subtitle document and the fonts to a client (https://github.com/streamarr/streamarr-server/issues/506[streamarr/streamarr-server#506]).
+* How the server reads the language and the flags of a subtitle file beside the media file.
+* Font files beside the media file or beside a subtitle file.
+
+== Consequences
+
+* An ASS or SSA track reaches a client's layer with its styling, its positions and its fonts.
+* For a media file with an ASS or SSA track, the worker uploads every font of the file, including a font that no track names.
+* An original document is not a copy of the source's bytes.
+* A cue whose code page differs from the code page of the track's language shows wrong characters, where FFmpeg alone would drop the cue.
+* A change to a rule of the documents needs a new extraction of every file (link:0113-a-worker-reports-each-subtitle-extraction-attempt-in-one-call-of-its-own.adoc[ADR 0113]).
+
+== Rejected Alternatives
+
+* A second job that writes the original documents — the job would read the whole file again.
+* Sending a track's source bytes to the layer — every client would have to repair the character set and shift the cue times.
+* A font list for each track — the worker would have to parse fonts and style overrides, and would upload a shared font once per track.
+* Converting a whole track from one code page — the conversion damages the UTF-8 cues of a track that mixes UTF-8 with a code page.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/60[streamarr/streamarr-server#60] (subtitle extraction, with the measurements)
+* https://github.com/streamarr/streamarr-server/pull/1026[streamarr/streamarr-server#1026] (the worker contract) and https://github.com/streamarr/streamarr-transcode-worker/pull/239[streamarr/streamarr-transcode-worker#239] (the cue text rules)

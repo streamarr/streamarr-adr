@@ -362,6 +362,12 @@ _Avoid_: chunk, part
 An alternate HLS track, such as one audio language or one text subtitle track. The multivariant playlist lists each rendition in an `EXT-X-MEDIA` tag. Each rendition has its own media playlist. A viewer switches renditions without leaving the variant. A variant is the quality-ladder option that an `EXT-X-STREAM-INF` tag lists. A rendition is never a variant (ADR 0043).
 _Avoid_: variant, audio variant, alternate stream, track (unqualified)
 
+**Disposition**:
+A mark that a container sets on a track and that FFmpeg reports, such as default, forced, comment or hearing-impaired.
+An ADR can also call one disposition a flag, as in "the default flag" (ADR 0043).
+In a rendition's name, a flag is a different thing: a word that the server adds to the language, such as "Forced" or "Commentary" (ADR 0114).
+_Avoid_: tag, attribute
+
 **Subtitle layer**:
 A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS or SSA track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
@@ -371,17 +377,17 @@ One text subtitle track written as one whole document of UTF-8 text, with cue ti
 A subtitle extraction writes a WebVTT document for every text track, and also an original document for a SubRip, ASS or SSA track (ADR 0112).
 The server stores each subtitle document on disk.
 The server cuts a WebVTT document into the WebVTT segments of each stream session.
-_Avoid_: subtitle file (a file beside the media file, which is a subtitle track of that media file), WebVTT segment (one media segment's part of a WebVTT document), subtitle data, sidecar
+_Avoid_: subtitle file (a file beside the media file, which is a subtitle track of that media file), WebVTT segment (one media segment's part of a WebVTT document), sidecar
 
 **Original document**:
-The subtitle document that keeps a SubRip, ASS or SSA track in the track's own format, with the track's styling, for a client's subtitle layer (ADR 0112).
+The subtitle document that keeps a SubRip, ASS or SSA track with the track's styling, for a client's subtitle layer (ADR 0112).
 A SubRip track has a SubRip original document, and an ASS or SSA track has an ASS original document.
 A WebVTT or mov_text track has no original document, so the track's WebVTT document is the track's only subtitle document.
 An original document is not a copy of the source's bytes: the worker writes UTF-8 text, repairs the character set and puts the cue times in media time.
 _Avoid_: source subtitle, raw subtitle, source bytes (the worker rewrites the text), sidecar
 
 **Font**:
-An attachment of a media file that holds a font, such as a font that a Matroska file carries for its ASS or SSA tracks.
+An attachment of a media file whose media type or file name names a font, such as a font that a Matroska file carries for its ASS or SSA tracks.
 A font belongs to the media file, never to one track.
 A subtitle extraction that delivers an ASS original document also delivers every font of the media file.
 The server sends the fonts to a client's subtitle layer with an ASS or SSA track, so the layer draws the track in the fonts that the track names (ADR 0112).
@@ -394,7 +400,7 @@ _Avoid_: encoder frame grid, audio snap
 
 **Probed start**:
 The start time that FFmpeg reports for a track's stream, in media time.
-The probed start is the time of the first sample that decoding keeps: the time of the track's first packet plus any samples that the container tells the decoder to skip.
+The probed start is the time of the first sample that decoding keeps: the time of the track's first packet plus the duration of any samples that the container tells the decoder to skip.
 _Avoid_: first packet time (which leaves out the skipped samples), stream start, start time (unqualified; the container's start time is media time zero)
 
 **Lossless encode**:
@@ -601,9 +607,9 @@ _Avoid_: finished, done, success
 
 **Subtitle extraction attempt**:
 One dispatch of a media file's subtitle extraction to a worker.
-The attempt extracts each listed text subtitle track of the media file, whether the track is inside the file or is a subtitle file beside the file.
+The attempt extracts each text subtitle track that the start command lists, whether the track is inside the media file or is a subtitle file beside the media file.
 The worker sends the attempt's subtitle documents, fonts and result in one report call (ADR 0113).
-The attempt's result holds one result for each track, or one failure when the worker judged no track.
+The attempt's result holds one result for each track, or one failure for the whole attempt when the worker judged none of the tracks.
 An attempt that the server canceled has no report.
 _Avoid_: extraction job (the durable job that an attempt runs), job attempt (one dispatch of a variant's job), extraction run
 

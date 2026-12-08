@@ -392,6 +392,12 @@ _Avoid_: attachment (unqualified), embedded font, typeface, font file
 The start times of an encoded audio rendition's frames, at its encoder's frame length and sample rate, counted from the default track's first sample: the copy's own first sample when the session copies the default track, and the track's probed start when the session encodes it. Every job attempt puts each audio encode's frames on that rendition's grid, allowing for the encoder's fixed delay, so consecutive job attempts meet without a gap or an overlap. A copied track keeps its own frames, and the producer never moves it (ADR 0043).
 _Avoid_: encoder frame grid, audio snap
 
+**Probed start**:
+The start time that FFmpeg reports for a track's stream, in media time.
+The probed start is the time of the first sample that decoding keeps: the time of the track's first packet plus any samples that the container tells the decoder to skip.
+The worker reads the probed start from the source, and no probe report carries the probed start.
+_Avoid_: first packet time (which leaves out the skipped samples), stream start, start time (unqualified; the container's start time is media time zero)
+
 **Lossless encode**:
 An audio encode that writes every decoded sample unchanged, such as a FLAC or ALAC encode of an integer TrueHD, DTS-HD MA, PCM, FLAC or ALAC track of up to 24 bits whose layout that codec carries or pads with silent channels. A FLAC or ALAC encode of decoded lossy audio, of float or 32-bit PCM, or of a downmix is not lossless (ADR 0043).
 _Avoid_: lossless for any FLAC or ALAC output

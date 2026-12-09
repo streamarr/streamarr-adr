@@ -381,6 +381,12 @@ The server stores each subtitle document on disk.
 The server cuts a WebVTT document into the WebVTT segments of each stream session.
 _Avoid_: subtitle file (a file beside the media file, which is a subtitle track of that media file), WebVTT segment (one media segment's part of a WebVTT document), sidecar
 
+**Subtitle track position**:
+A subtitle track's place among all subtitle tracks of a media file, text and image alike, counting from 0 in stream order.
+Subtitle files beside the media file come after every track inside the media file, so a new subtitle file never moves the position of a track inside the media file (ADR 0097).
+A client names a subtitle track by its position when the viewer switches subtitles.
+_Avoid_: stream index (the container's number for every stream), subtitle track number (a subtitle extraction's own count of its tracks)
+
 **Original document**:
 The subtitle document that keeps a SubRip, ASS or SSA track with the track's styling, or a PGS track's pictures, for a client's subtitle layer (ADR 0112).
 A SubRip track has a SubRip original document, an ASS or SSA track has an ASS original document, and a PGS track has a PGS original document in the SUP format.

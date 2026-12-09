@@ -1,4 +1,4 @@
-= ADR 0112: A Subtitle Extraction Writes Each Text Track's Documents in UTF-8 and Media Time, and Delivers the Media File's Fonts
+= ADR 0112: A Subtitle Extraction Writes Each Text and PGS Track's Documents in Media Time, and Delivers the Media File's Fonts
 
 == Status
 
@@ -7,7 +7,7 @@ Accepted
 == Context
 
 A durable job extracts every text subtitle track of a media file to WebVTT, once per media file, and a worker runs the job (link:0097-clients-draw-subtitles-in-their-own-layer-and-the-server-falls-back-to-webvtt-renditions-and-burn-in.adoc[ADR 0097]).
-A client's subtitle layer draws each text track from the track's original data, and ADR 0097 has the server send that data.
+A client's subtitle layer draws each text track and each PGS track from the track's original data, and ADR 0097 has the server send that data.
 
 A track inside a container is not a document that a client can read, and the server runs no FFmpeg (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
 An ASS or SSA track often names fonts that the track's Matroska file carries as attachments.
@@ -16,19 +16,23 @@ FFmpeg drops every cue that is not valid UTF-8, and fails every track of the fil
 
 == Decision
 
-image::diagrams/0112-one-extraction-every-output.png["A media file holds text subtitle tracks and fonts, and subtitle files can lie beside the media file. One extraction on a worker covers every text track, converts each cue or line that is not valid UTF-8 and puts every cue time in media time. The extraction writes three outputs. The WebVTT document of every text track becomes WebVTT renditions, because the server cuts the document into each stream session's WebVTT segments. The original document of a SubRip, ASS or SSA track goes to a client's subtitle layer as the worker wrote the document. Every font of the media file goes to the layer with an ASS original document, so the layer draws an ASS or SSA track in the fonts that the track names. A WebVTT or mov_text track has no original document"]
+image::diagrams/0112-one-extraction-every-output.png["A media file holds text subtitle tracks, PGS tracks and fonts, and subtitle files can lie beside the media file. One extraction on a worker covers every text track and every PGS track, converts each cue or line that is not valid UTF-8 and puts every time in media time. The extraction writes three outputs. The WebVTT document of every text track becomes WebVTT renditions, because the server cuts the document into each stream session's WebVTT segments. The original document of a SubRip, ASS, SSA or PGS track goes to a client's subtitle layer as the worker wrote the document. Every font of the media file goes to the layer with an ASS original document, so the layer draws an ASS or SSA track in the fonts that the track names. A text track's documents are UTF-8 text. A WebVTT or mov_text track has no original document, and a PGS track has only its original document"]
 
 === One extraction writes every subtitle document of the media file
 
-One subtitle extraction covers every text track of the media file: each track inside the file and each subtitle file beside the file.
-A subtitle document is one track written as one whole document: UTF-8 text with cue times in media time.
-For every track, the worker writes one WebVTT document.
+One subtitle extraction covers every text track of the media file, inside the file or beside the file, and every PGS track inside the file.
+A subtitle document is one track written as one whole document, with every time in media time.
+A text track's documents are UTF-8 text.
+For every text track, the worker writes one WebVTT document.
 For a SubRip, ASS or SSA track, the worker also writes an original document, which keeps the track's styling: a SubRip document for a SubRip track, and an ASS document for an ASS or SSA track.
 A WebVTT or mov_text track has no original document.
-A WebVTT document keeps everything that a WebVTT track holds, and mov_text has no document form outside its container.
+
+A PGS track has only an original document, because the server never converts an image subtitle to text (link:0097-clients-draw-subtitles-in-their-own-layer-and-the-server-falls-back-to-webvtt-renditions-and-burn-in.adoc[ADR 0097]).
+That document is a SUP file.
+The worker copies the track's pictures into the SUP file without decoding the pictures, and puts every picture's time in media time.
 
 The server stores each subtitle document on disk, never in PostgreSQL.
-The server cuts a WebVTT document into each stream session's WebVTT segments, because the segment list differs between stream sessions.
+The server cuts a WebVTT document into each stream session's WebVTT segments.
 
 For a client with a subtitle layer, the server sends an original document as the worker wrote the document.
 The server never converts ASS or SSA styling for such a client.
@@ -40,12 +44,10 @@ An extraction that delivers an ASS original document also delivers every font of
 The server sends those fonts to a client's layer with an ASS or SSA track, so the layer draws the track in the fonts that the track names.
 
 A font belongs to the media file, never to one track.
-An ASS track names a font by its family name, and only the font's own name tables say which attachment holds that family.
 
 The worker sends each font's bytes unchanged and never parses a font.
 The server and the layer decide whether a font is well formed, so the server can change that answer without a new subtitle extraction version.
 A font that the worker cannot read, or that is longer than the server accepts, fails alone and never fails a track or another font.
-The layer draws the styles that name such a font in another font.
 
 === Each stream session serves the original documents and the fonts
 
@@ -63,22 +65,20 @@ A periodic sweep deletes every folder that neither the stored extraction nor a l
 Before FFmpeg reads a SubRip cue or an ASS or SSA line that is not valid UTF-8, the worker converts that cue or line to UTF-8.
 The worker judges each cue and each line on its own.
 The worker chooses the source code page by the track's language.
-The worker uses windows-1252 when the language is unknown or has no code page of its own.
 A byte that the code page leaves undefined becomes U+FFFD, the replacement character, so the repair drops no cue.
 The original document carries the repaired text.
-
-The worker leaves a subtitle file that starts with a UTF-16 byte order mark to FFmpeg, which decodes the file itself.
 
 === Explicitly deferred
 
 * Font files beside the media file or beside a subtitle file.
+* PGS files beside the media file.
+* Documents of VobSub and DVB tracks.
 
 == Consequences
 
 * An ASS or SSA track reaches a client's layer with its styling, its positions and its fonts.
-* For a media file with an ASS or SSA track, the worker uploads every font, including fonts that no track names.
 * An original document is not a copy of the source's bytes.
-* A cue whose code page differs from the code page of the track's language shows wrong characters, where FFmpeg alone would drop the cue.
+* Every PGS track also takes disk space on the server.
 * A stream session that started before a new extraction keeps the earlier documents and fonts until the stream session ends.
 * A change to a rule of the documents needs a new extraction of every file (link:0113-a-worker-reports-each-subtitle-extraction-attempt-in-one-call-of-its-own.adoc[ADR 0113]).
 
@@ -89,6 +89,9 @@ The worker leaves a subtitle file that starts with a UTF-16 byte order mark to F
 * A font list for each track — the worker would have to parse fonts and style overrides, and would upload a shared font once per track.
 * Deleting a folder when a new extraction replaces it — a live stream session would lose its subtitles, and a stopped server would still leave folders behind.
 * Converting a whole track from one code page — the conversion damages the UTF-8 cues of a track that mixes UTF-8 with a code page.
+* PGS segments beside the media segments — no platform player reads PGS segments.
+* Cutting a PGS track from the media file for each stream session — every playback start would read the whole file.
+* A layer that reads a PGS track from the file that the client direct-plays — only a client that reads the container itself could read the track, and only in direct play.
 
 == References
 

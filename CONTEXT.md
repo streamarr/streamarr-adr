@@ -225,7 +225,7 @@ A typed value that the stream decision records for why a stream session plays th
 _Avoid_: transcode reason (it also explains copies and direct play), log message
 
 **Format change**:
-The difference between what plays and what the viewer's playback choice asked for, which the server names in the playback session while playback continues. The server names six: `COPY_FAILED`, `DIRECT_PLAY_FAILED`, `STARTED_WITH_ENCODE`, `DOLBY_VISION_STRIPPED`, `AUDIO_TRACK_SWITCHED`, and `HDR_NOT_KEPT` for SDR that plays where HDR was chosen or played, or where the upload budget turned an HDR copy into an encode in Auto. A playback session names one format change at a time and keeps it until the playback session ends. When the viewer picked Auto, the server names only `HDR_NOT_KEPT`. The client shows a format change as the caution symbol on its quality control (ADR 0106).
+The difference between what plays and what the viewer's playback choice asked for, which the server names in the playback session while playback continues. The server names seven: `COPY_FAILED`, `DIRECT_PLAY_FAILED`, `STARTED_WITH_ENCODE`, `DOLBY_VISION_STRIPPED`, `AUDIO_TRACK_SWITCHED`, `SUBTITLE_TRACK_SWITCHED`, and `HDR_NOT_KEPT` for SDR that plays where HDR was chosen or played, or where the upload budget turned an HDR copy into an encode in Auto. A playback session names one format change at a time and keeps it until the playback session ends. When the viewer picked Auto, the server names only `HDR_NOT_KEPT`. The client shows a format change as the caution symbol on its quality control (ADR 0106).
 _Avoid_: fallback (unqualified), notice, warning, error (playback has not stopped)
 
 **Caution symbol**:

@@ -383,7 +383,7 @@ _Avoid_: subtitle file (a file beside the media file, which is a subtitle track 
 
 **Original document**:
 The subtitle document that keeps a SubRip, ASS or SSA track with the track's styling, or a PGS track's pictures, for a client's subtitle layer (ADR 0112).
-A SubRip track has a SubRip original document, an ASS or SSA track has an ASS original document, and a PGS track has a PGS original document.
+A SubRip track has a SubRip original document, an ASS or SSA track has an ASS original document, and a PGS track has a PGS original document in the SUP format.
 A WebVTT or mov_text track has no original document, so the track's WebVTT document is the track's only subtitle document.
 An original document is not a copy of the source's bytes: the worker writes a text track's document as UTF-8 text and repairs the character set, and puts every time in media time.
 _Avoid_: source subtitle, raw subtitle, source bytes (the worker rewrites the text), sidecar

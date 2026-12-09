@@ -233,7 +233,7 @@ The alert triangle that a client shows on the corner of a player control while p
 _Avoid_: notice (the overlay that it replaced), warning icon, alert (the failed state of playback that stopped)
 
 **Track switch failure**:
-What the playback session names after an audio or subtitle switch's new stream session failed before storing its first media segment, when the switch had already answered. The server then started a stream session on the earlier track at the viewer's position. The track switch failure names the audio or subtitle control and the server's message while that stream session is current. The client reads it with the playback session and shows the caution symbol on that control. Unlike a format change, it names no change of format, and unlike a failed format attempt, playback continues (ADR 0106).
+What the playback session names after an audio or subtitle switch's new stream session failed before storing its first media segment and the server started a stream session on the earlier track at the viewer's position. The track switch failure names the audio or subtitle control and the server's message while that stream session is current. The client reads it with the playback session and shows the caution symbol on that control. Unlike a format change, it names no change of format, and unlike a failed format attempt, playback continues (ADR 0106).
 _Avoid_: switch error (the typed error that a switch answers with), format change
 
 **Audio delay**:

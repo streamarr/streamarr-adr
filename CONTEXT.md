@@ -256,6 +256,7 @@ _Avoid_: source metadata, input description
 **Client capability declaration**:
 The record of the combinations that a player and its delivery path can accept, including any display constraints.
 A client capability declaration lists capability entries.
+The declaration also lists the formats that the client's subtitle layer draws, and an empty list declares no subtitle layer (ADR 0097).
 The server chooses an output from it, and playback can still fail.
 _Avoid_: device profile, client profile, capabilities list
 
@@ -369,7 +370,7 @@ In a rendition's name, a flag is a different thing: a word that the server adds 
 _Avoid_: tag, attribute
 
 **Subtitle layer**:
-A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS or SSA track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles (ADR 0097).
+A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS or SSA track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles, and so does a format that the layer does not draw (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
 
 **Subtitle document**:

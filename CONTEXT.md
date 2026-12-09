@@ -370,21 +370,22 @@ In a rendition's name, a flag is a different thing: a word that the server adds 
 _Avoid_: tag, attribute
 
 **Subtitle layer**:
-A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS or SSA track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles, and so does a format that the layer does not draw (ADR 0097).
+A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS, SSA or PGS track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles, and so does a format that the layer does not draw (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
 
 **Subtitle document**:
-One text subtitle track written as one whole document of UTF-8 text, with cue times in media time.
-A subtitle extraction writes a WebVTT document for every text track, and also an original document for a SubRip, ASS or SSA track (ADR 0112).
+One text or PGS subtitle track written as one whole document, with every time in media time.
+A text track's documents are UTF-8 text.
+A subtitle extraction writes a WebVTT document for every text track, an original document for a SubRip, ASS or SSA track, and only an original document for a PGS track (ADR 0112).
 The server stores each subtitle document on disk.
 The server cuts a WebVTT document into the WebVTT segments of each stream session.
 _Avoid_: subtitle file (a file beside the media file, which is a subtitle track of that media file), WebVTT segment (one media segment's part of a WebVTT document), sidecar
 
 **Original document**:
-The subtitle document that keeps a SubRip, ASS or SSA track with the track's styling, for a client's subtitle layer (ADR 0112).
-A SubRip track has a SubRip original document, and an ASS or SSA track has an ASS original document.
+The subtitle document that keeps a SubRip, ASS or SSA track with the track's styling, or a PGS track's pictures, for a client's subtitle layer (ADR 0112).
+A SubRip track has a SubRip original document, an ASS or SSA track has an ASS original document, and a PGS track has a PGS original document.
 A WebVTT or mov_text track has no original document, so the track's WebVTT document is the track's only subtitle document.
-An original document is not a copy of the source's bytes: the worker writes UTF-8 text, repairs the character set and puts the cue times in media time.
+An original document is not a copy of the source's bytes: the worker writes a text track's document as UTF-8 text and repairs the character set, and puts every time in media time.
 _Avoid_: source subtitle, raw subtitle, source bytes (the worker rewrites the text), sidecar
 
 **Font**:
@@ -612,7 +613,7 @@ _Avoid_: finished, done, success
 
 **Subtitle extraction attempt**:
 One dispatch of a media file's subtitle extraction to a worker.
-The attempt extracts each text subtitle track that the start command lists, whether the track is inside the media file or is a subtitle file beside the media file.
+The attempt extracts each text or PGS subtitle track that the start command lists, whether a text track is inside the media file or is a subtitle file beside the media file.
 The worker sends the attempt's subtitle documents, fonts and result in one report call (ADR 0113).
 The attempt's result holds one result for each track, or one failure for the whole attempt when the worker judged none of the tracks.
 An attempt that the server canceled has no report.

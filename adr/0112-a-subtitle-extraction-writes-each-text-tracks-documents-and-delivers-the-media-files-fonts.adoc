@@ -12,8 +12,7 @@ A client's subtitle layer draws each text track from the track's original data, 
 A track inside a container is not a document that a client can read, and the server runs no FFmpeg (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
 An ASS or SSA track often names fonts that the track's Matroska file carries as attachments.
 
-FFmpeg drops every cue that is not valid UTF-8.
-When a track loses more than two thirds of its cues, FFmpeg exits with an error, and that error would fail every track of the file.
+FFmpeg drops every cue that is not valid UTF-8, and fails every track of the file when one track loses most of its cues.
 
 == Decision
 
@@ -27,7 +26,6 @@ For every track, the worker writes one WebVTT document.
 For a SubRip, ASS or SSA track, the worker also writes an original document, which keeps the track's styling: a SubRip document for a SubRip track, and an ASS document for an ASS or SSA track.
 A WebVTT or mov_text track has no original document.
 A WebVTT document already keeps everything that a WebVTT track holds, and mov_text has no document form outside its container.
-One extraction writes both documents, because a second job for the original documents would read the whole file again.
 
 Because every subtitle document is UTF-8 text in media time, the server and the clients never repair a character set or shift a timeline.
 The server stores each subtitle document on disk, never in PostgreSQL.
@@ -44,23 +42,25 @@ The server sends those fonts to a client's layer with an ASS or SSA track, so th
 
 A font belongs to the media file, never to one track.
 An ASS track names a font by its family name, and only the font's own name tables say which attachment holds that family.
-libass reads those tables itself when the layer hands libass every font.
 
 The worker sends each font's bytes unchanged and never parses a font.
 The server and the layer decide whether a font is well formed, so the server can change that answer without a new subtitle extraction version.
-A rule in the worker would need a new version, and every file would then need a new extraction.
 A font that the worker cannot read, or that is longer than the server accepts, fails alone and never fails a track or another font.
-The layer then draws the styles that name the font in another font.
 
 === Each stream session serves the original documents and the fonts
 
 Every stream session, HLS or direct play, serves each original document and each font of the media file behind the stream session's access check.
-In GraphQL, a client finds each subtitle track's original format and original document URL, and each font's file name, media type and URL.
+
+=== A subtitle extraction's files outlive every stream session that reads them
+
+Each extraction attempt writes its documents and fonts into its own folder.
+A stream session reads the files of the extraction that was stored when the stream session started, until the stream session ends.
+A periodic sweep deletes every folder that neither the stored extraction nor a live stream session names, once its attempt has ended.
 
 === The worker repairs each line's character set before FFmpeg reads the line
 
 Before FFmpeg reads a SubRip cue or an ASS or SSA line that is not valid UTF-8, the worker converts that cue or line to UTF-8.
-The worker judges each cue and each line on its own, so a cue or a line of valid UTF-8 keeps its bytes.
+The worker judges each cue and each line on its own.
 The worker chooses the source code page by the track's language.
 The worker uses windows-1252 when the language is unknown or has no code page of its own.
 A byte that the code page leaves undefined becomes U+FFFD, the replacement character, so the repair drops no cue.
@@ -79,6 +79,7 @@ The worker therefore does not repair such a file.
 * For a media file with an ASS or SSA track, the worker uploads every font of the file, including a font that no track names.
 * An original document is not a copy of the source's bytes.
 * A cue whose code page differs from the code page of the track's language shows wrong characters, where FFmpeg alone would drop the cue.
+* A stream session that started before a new extraction keeps the earlier documents and fonts until the stream session ends.
 * A change to a rule of the documents needs a new extraction of every file (link:0113-a-worker-reports-each-subtitle-extraction-attempt-in-one-call-of-its-own.adoc[ADR 0113]).
 
 == Rejected Alternatives
@@ -86,6 +87,7 @@ The worker therefore does not repair such a file.
 * A second job that writes the original documents — the job would read the whole file again.
 * Sending a track's source bytes to the layer — every client would have to repair the character set and shift the cue times.
 * A font list for each track — the worker would have to parse fonts and style overrides, and would upload a shared font once per track.
+* Deleting a folder when a new extraction replaces it — a live stream session would lose its subtitles, and a stopped server would still leave folders behind.
 * Converting a whole track from one code page — the conversion damages the UTF-8 cues of a track that mixes UTF-8 with a code page.
 
 == References

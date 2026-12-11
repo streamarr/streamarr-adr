@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/streamarr-logo.svg" width="425" alt="Streamarr logo">
+</p>
+
 # Streamarr Architecture Decisions
 
 This repository is the canonical home for architecture decisions and diagrams shared across the Streamarr codebases.

@@ -401,7 +401,7 @@ _Avoid_: source subtitle, raw subtitle, source bytes (the worker rewrites the te
 **Font**:
 An attachment of a media file whose media type or file name names a font, such as a font that a Matroska file carries for its ASS or SSA tracks.
 A font belongs to the media file, never to one track.
-A subtitle extraction that delivers an ASS original document also delivers every font of the media file.
+A subtitle extraction delivers every font of a media file with an ASS or SSA track, whatever happens to the track.
 The server sends the fonts to a client's subtitle layer with an ASS or SSA track, so the layer draws the track in the fonts that the track names (ADR 0112).
 A font file beside the media file or beside a subtitle file is not a font in this sense, and no subtitle extraction delivers one.
 _Avoid_: attachment (unqualified), embedded font, typeface, font file

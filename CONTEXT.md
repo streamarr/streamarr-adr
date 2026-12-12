@@ -377,6 +377,11 @@ _Avoid_: tag, attribute
 A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS, SSA or PGS track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles, and so does a format that the layer does not draw (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
 
+**Image subtitle checkpoint**:
+The decoder state a worker saves for one image subtitle track at a point in media time (ADR 0116).
+A worker burning the track into video uses the checkpoint and subsequent changes to restore the display after a seek.
+_Avoid_: subtitle document (sent to a client or cut into WebVTT segments), keyframe (a video frame)
+
 **Subtitle document**:
 One text or PGS subtitle track written as one whole document, with every time in media time.
 A text track's documents are UTF-8 text.

@@ -420,7 +420,7 @@ An audio encode that writes every decoded sample unchanged, such as a FLAC or AL
 _Avoid_: lossless for any FLAC or ALAC output
 
 **PCM bitrate**:
-The sample rate × the written bit depth × the channel count of an audio output: the bitrate of its samples before any compression. A FLAC or ALAC encode without a measurement counts a fixed share of its PCM bitrate in a variant's cost, and each frame at the largest frame the encoder writes in its peak (ADR 0115).
+The sample rate × the written bit depth × the channel count of an audio output: the bitrate of its samples before any compression. For a FLAC or ALAC encode, the server counts a fixed number of bits per sample per output channel for the average (ADR 0116). The written depth sets the largest frame the server counts for the peak (ADR 0115).
 _Avoid_: raw bitrate, uncompressed bitrate
 
 **Media segment**:
@@ -684,7 +684,7 @@ Where playback of a stream session ends. For multiplexed HLS copying a selected 
 _Avoid_: real end, scanned video end, true duration
 
 **Bitrate scan**:
-A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. It uses the keyframe packet scan capacity (ADR 0054). For a file that gets no keyframe packet scan, the bitrate scan also records the keyframe fact (ADR 0111).
+A durable background step that reads every packet of a media file's chosen video stream and audio streams once, in chunks, and measures each stream's bytes in every keyframe interval. The worker counts source packets without encoding audio. The bitrate scan uses the keyframe packet scan capacity (ADR 0054). For a file that gets no keyframe packet scan, the bitrate scan also records the keyframe fact (ADR 0111).
 _Avoid_: deep analysis, extensive analysis, packet scan (unqualified), bitrate probe
 
 **Measured bitrate**:

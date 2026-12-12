@@ -702,6 +702,12 @@ A set of folders the server scans, together with the items built from their file
 Removing a library deletes its items but leaves their catalog entries in place.
 _Avoid_: collection (a user-curated grouping), section
 
+**Recently added**:
+The Home shelf of items added most recently to one library.
+
+**Billboard**:
+An optional highlight on Home drawn from items the selected Profile can see.
+
 **Letter index**:
 The number of a library's top-level items, movies or series, whose sort title starts with each letter.
 The transaction that adds, removes or renames a movie or series changes the letter index (ADR 0027).

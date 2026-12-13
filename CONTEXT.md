@@ -876,6 +876,14 @@ The per-Profile list of movies and episodes that have a counted resume position,
 Continue Watching does not yet list a series' next episode after a Profile finishes an episode.
 _Avoid_: up next (a series' next episode, which Continue Watching does not list yet), recently watched, resume list
 
+### Client recovery
+
+**Failure isolation**:
+How the GraphQL schema limits the data lost when a field fails (ADR 0117).
+
+**Failure presentation**:
+How a client decides where to show a failure based on what the viewer can still do on the current screen (ADR 0117).
+
 ### Notifications
 
 **Notification**:

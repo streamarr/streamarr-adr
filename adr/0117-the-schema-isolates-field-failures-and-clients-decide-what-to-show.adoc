@@ -1,0 +1,98 @@
+= ADR 0117: The Schema Isolates Field Failures and Clients Decide What to Show
+
+== Status
+
+Proposed
+
+== Context
+
+A viewer can choose the Films library by name.
+The iOS library picker needs no items for that choice.
+Once the viewer opens Films, the name alone cannot help them browse if the first page of items fails to load.
+On Home, the same failure can leave Continue Watching full of items the viewer can play.
+
+Using the library page alone to decide which fields must succeed together could cost Home every working shelf.
+Always displaying whatever data survives could leave the library page with just a heading.
+
+== Decision
+
+*The GraphQL schema determines which data can survive a field error.
+Each client decides whether that data is enough for the viewer's task on the current screen.*
+
+=== Failure isolation in the schema
+
+When choosing a nullable boundary, ask whether any consumer has a concrete use for the surrounding data if the field fails.
+Preserve that data when it remains valid and authorized.
+Keep fields non-null when the enclosing value would be invalid without them.
+
+A GraphQL execution error propagates through non-null fields to the nearest nullable position.
+If no such position exists, the response loses all its data.
+For example, if `Library.items` were nullable, an error there could leave the library name and other libraries intact.
+The error path would identify the failed field.
+The client can distinguish that failure from a successful empty list.
+
+link:0056-a-media-titles-profile-dependent-fields-move-under-selected-profile-state.adoc[ADR 0056] already uses this distinction for `selectedProfileState`.
+A null without an error means the request has no selected Profile.
+An error on that path signals a failure.
+
+One GraphQL operation in one HTTP request can return both data and field errors.
+Isolation alone makes no promise about when results arrive.
+This decision leaves individual field types, query shape and request count open.
+
+=== Failure presentation on web and Apple
+
+Ask what the viewer can still do with the authorized data on this screen.
+When the viewer can continue, keep working content available and offer recovery in the affected section.
+When the missing data blocks the task, show one page-level failure panel with the cause, Retry and a way out.
+Keep navigation available.
+
+For example, Home can offer Retry for Recently added in Films alongside Continue Watching.
+Opening Films with no usable list after the same error calls for the panel.
+Both screens can use the same schema.
+
+image::diagrams/0117-failure-presentation.png["If the Films item list fails, Home keeps Continue Watching and offers Retry in the Films shelf. The Films library page offers Retry and Back in a single panel."]
+
+=== Applying the rule to Home
+
+Home evaluates Continue Watching, the library list and each library's Recently added shelf separately, even when they arrive together.
+Home shows each shelf as soon as its items are available.
+The library list determines shelf order.
+Late arrivals preserve focus and the viewer's place.
+An optional billboard draws only from available, authorized content.
+Each platform keeps its layout and shelf limits.
+Continue Watching follows link:0046-home-continue-watching-keeps-a-cap-without-backfill-reads.adoc[ADR 0046].
+
+With titles to browse, Home shows a row with the cause and Retry for each failed section that lacks a valid result.
+A failed library list gets one row for the list.
+Home omits empty shelves and their headings.
+Without titles, Home waits for outstanding results before deciding between failure and emptiness.
+If there are still no titles and any section failed without a valid result, Home shows one panel.
+If every section succeeded and there are no titles, Home shows empty guidance.
+
+Retry targets the failed sections and any missing dependencies.
+Once the library list returns, each dependent shelf can succeed or fail on its own.
+Home keeps working shelves visible, shows progress in place and ignores duplicate attempts.
+Focus moves to recovered content only if the viewer stayed on Retry.
+Shared recovery retries failed sections on reconnect or return to the foreground under link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042].
+
+Home keeps no separate copy of list membership.
+Home uses live lists in the normalized cache under link:0048-clients-keep-live-lists-in-their-normalized-cache.adoc[ADR 0048].
+A successful empty result replaces earlier items.
+A transient refresh failure silently preserves the last success for the same identity, even an empty result.
+
+An explicit access refusal immediately hides the affected content and any billboard drawn from it until the server authorizes access again.
+Refusing the library list hides its dependent shelves.
+Refusing one library leaves unrelated content available.
+Clients show the server's sanitized explanation under link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026].
+An ordinary `FORBIDDEN` leaves credentials intact.
+Clients follow the existing identity flow when the server requires sign-in, Household selection or Profile selection.
+Changing Profile or Household discards the prior identity's private Home state.
+Results from the old identity never reach the new one.
+Cancelled or superseded attempts cannot undo a retry or restore hidden content.
+ADR 0042 still allows a query response to overwrite a subscription update in the cache.
+
+== Consequences
+
+* The same field can be essential to one screen and supplementary to another.
+* Clients must distinguish a failed field from a legitimate absence or a successful empty list.
+* A viewer can keep watching during an interruption, though a shelf may be out of date.

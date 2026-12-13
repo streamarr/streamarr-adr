@@ -707,6 +707,12 @@ A set of folders the server scans, together with the items built from their file
 Removing a library deletes its items but leaves their catalog entries in place.
 _Avoid_: collection (a user-curated grouping), section
 
+**Recently added**:
+The Home shelf of items added most recently to one library.
+
+**Billboard**:
+An optional highlight on Home drawn from items the selected Profile can see.
+
 **Letter index**:
 The number of a library's top-level items, movies or series, whose sort title starts with each letter.
 The transaction that adds, removes or renames a movie or series changes the letter index (ADR 0027).
@@ -869,6 +875,14 @@ _Avoid_: last played, last activity, recently watched
 The per-Profile list of movies and episodes that have a counted resume position, ordered by last watched, newest first.
 Continue Watching does not yet list a series' next episode after a Profile finishes an episode.
 _Avoid_: up next (a series' next episode, which Continue Watching does not list yet), recently watched, resume list
+
+### Client recovery
+
+**Failure isolation**:
+How the GraphQL schema limits the data lost when a field fails (ADR 0117).
+
+**Failure presentation**:
+How a client decides where to show a failure based on what the viewer can still do on the current screen (ADR 0117).
 
 ### Notifications
 

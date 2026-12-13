@@ -377,6 +377,11 @@ _Avoid_: tag, attribute
 A client's own view above the platform's player that draws subtitles from the original subtitle data that the server sends: text, ASS and SSA with their styling, and PGS images. For a SubRip, ASS, SSA or PGS track, that data is the track's original document, and the server sends the media file's fonts with an ASS or SSA track (ADR 0112). A client without one gets WebVTT renditions and burned-in image subtitles, and so does a format that the layer does not draw (ADR 0097).
 _Avoid_: overlay (unqualified), subtitle renderer, burn-in (the server's fallback)
 
+**Image subtitle checkpoint**:
+The decoder state a worker saves for one image subtitle track at a point in media time (ADR 0116).
+A worker burning the track into video uses the checkpoint and subsequent changes to restore the display after a seek.
+_Avoid_: subtitle document (sent to a client or cut into WebVTT segments), keyframe (a video frame)
+
 **Subtitle document**:
 One text or PGS subtitle track written as one whole document, with every time in media time.
 A text track's documents are UTF-8 text.
@@ -420,7 +425,7 @@ An audio encode that writes every decoded sample unchanged, such as a FLAC or AL
 _Avoid_: lossless for any FLAC or ALAC output
 
 **PCM bitrate**:
-The sample rate × the written bit depth × the channel count of an audio output: the bitrate of its samples before any compression. For a FLAC or ALAC encode, the server counts a fixed number of bits per sample per output channel for the average (ADR 0116). The written depth sets the largest frame the server counts for the peak (ADR 0115).
+The sample rate × the written bit depth × the channel count of an audio output: the bitrate of its samples before any compression. For a FLAC or ALAC encode, the server counts a fixed number of bits per sample per output channel for the average (ADR 0118). The written depth sets the largest frame the server counts for the peak (ADR 0115).
 _Avoid_: raw bitrate, uncompressed bitrate
 
 **Media segment**:
@@ -702,6 +707,12 @@ A set of folders the server scans, together with the items built from their file
 Removing a library deletes its items but leaves their catalog entries in place.
 _Avoid_: collection (a user-curated grouping), section
 
+**Recently added**:
+The Home shelf of items added most recently to one library.
+
+**Billboard**:
+An optional highlight on Home drawn from items the selected Profile can see.
+
 **Letter index**:
 The number of a library's top-level items, movies or series, whose sort title starts with each letter.
 The transaction that adds, removes or renames a movie or series changes the letter index (ADR 0027).
@@ -864,6 +875,14 @@ _Avoid_: last played, last activity, recently watched
 The per-Profile list of movies and episodes that have a counted resume position, ordered by last watched, newest first.
 Continue Watching does not yet list a series' next episode after a Profile finishes an episode.
 _Avoid_: up next (a series' next episode, which Continue Watching does not list yet), recently watched, resume list
+
+### Client recovery
+
+**Failure isolation**:
+How the GraphQL schema limits the data lost when a field fails (ADR 0117).
+
+**Failure presentation**:
+How a client decides where to show a failure based on what the viewer can still do on the current screen (ADR 0117).
 
 ### Notifications
 

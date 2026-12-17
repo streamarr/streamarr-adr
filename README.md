@@ -147,6 +147,9 @@ None at present.
 - [ADR 0116: Image Subtitles Burn In Immediately and a Worker Prepares for Seeks in the Background](adr/0116-image-subtitles-burn-in-immediately-and-a-worker-prepares-for-seeks-in-the-background.adoc)
 - [ADR 0117: The Schema Isolates Field Failures and Clients Decide What to Show](adr/0117-the-schema-isolates-field-failures-and-clients-decide-what-to-show.adoc)
 - [ADR 0118: FLAC and ALAC Encodes Count Bits per Output Sample](adr/0118-flac-and-alac-encodes-count-bits-per-output-sample.adoc)
+- [ADR 0119: Stream URLs Carry Signed Decisions, and the Gateway Routes Each Playback Session to One Server Instance](adr/0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc)
+- [ADR 0120: Streamarr Processes Exchange Protobuf Messages Through NATS, and Playback Never Depends on NATS](adr/0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc)
+- [ADR 0121: A Separate Rust Library Watcher Reports Changed and Deleted Paths, and the Server Decides Which Changes Matter](adr/0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc)
 
 ## Domain language
 

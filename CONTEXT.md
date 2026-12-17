@@ -88,6 +88,14 @@ Issuing a share code is never consent to a share.
 Every share invitation still waits for a HouseholdAdmin to accept it or decline it (ADR 0071).
 _Avoid_: Household id (the key that a share code replaces), invite code or invitation code (the code of an Account invitation or a ProfileManager invitation), share invitation code (a share code lets its holder send one share invitation and is not one), join code (a share code makes nobody a member), user code or linking code (the code that links a Device), share link (a client may carry the code in a link, but the code is the term)
 
+**Passport**:
+The protobuf message that identifies an Account, and optionally a Profile, in a message between Streamarr processes (ADR 0120).
+A Passport holds identifiers only, with no token and no signature.
+No message between Streamarr processes carries an access token or a playback token, so a message that must name an Account or Profile carries a Passport.
+The recipient trusts a Passport because the deployment limits which processes reach NATS.
+Inside one server process, the identity that the server reads from a verified token stays the authenticated identity, not a Passport.
+_Avoid_: token, credential, claims, principal, authenticated identity (the identity read from a verified token inside one process)
+
 ### Probe
 
 **Probe properties**:
@@ -220,6 +228,12 @@ _Avoid_: target frame rate, frame rate (unqualified) for the encode's rate
 The logical span of one viewing of a media title, which survives replacement stream sessions and holds the format-failure history and the format-attempt budget.
 _Avoid_: playback (ADR 0018's token and request surface), app session, stream session (one server-side run inside it)
 
+**Signed decisions**:
+The record of a stream session's choices that the server signs when the stream session starts and puts in every stream URL.
+Signed decisions let any server instance start the playback session and the stream session again, with the same identifiers, once the live authority check allows the request (ADR 0119).
+Signed decisions grant no access, and every playback request still needs a playback token.
+_Avoid_: playback token (the token that grants playback), stream token, session state, resume token
+
 **Decision reason**:
 A typed value that the stream decision records for why a stream session plays the file directly, copies a stream or encodes it, such as a codec that the client does not declare. The playback session keeps the reasons. A viewer sees them in the playback-data panel for that viewer's own playback, and a ServerAdmin sees every active stream session's reasons in the active-streams view (ADR 0088).
 _Avoid_: transcode reason (it also explains copies and direct play), log message
@@ -293,7 +307,7 @@ How the client reached the server for a playback session, as the client attests 
 _Avoid_: home, away, at home (ADR 0050's earlier wording), network class, location
 
 **Upload budget**:
-The optional share of the server's internet upload that counted stream sessions may use together: 80% of the upload speed that a ServerAdmin enters, off until one is entered. A stream session counts at the average bitrate of the variant that its player last requested, unless its network route is `LOCAL_NETWORK` or it is suspended. When the server serves a multivariant playlist, the budget leaves out the variants that would take the counted stream sessions over the share and always keeps the lowest. It never refuses playback and never changes a direct play. It turns a copy into an encode in one case only. In Auto, a new stream session's copy that the playlist lists alone and that does not fit the share plays as an encode instead, whatever the copy's range. When that encode is SDR and the copy would have played HDR, the server names the format change `HDR_NOT_KEPT` (ADR 0106). Viewer messages call the upload budget "the server's configured upload limit" (ADR 0106). The copy still plays over the share when no encode can start. A copy in Original always plays (ADR 0050). A stream session that replaces another after a lower variant beside the copy fails follows the same rule, and its encode leaves the failed lower variant's encode out (ADR 0013).
+The optional share of the server's internet upload that counted stream sessions may use together: 80% of the upload speed that a ServerAdmin enters, off until one is entered. Server instances share one upload budget through the snapshots of their active streams (ADR 0120). A stream session counts at the average bitrate of the variant that its player last requested, unless its network route is `LOCAL_NETWORK` or it is suspended. When the server serves a multivariant playlist, the budget leaves out the variants that would take the counted stream sessions over the share and always keeps the lowest. It never refuses playback and never changes a direct play. It turns a copy into an encode in one case only. In Auto, a new stream session's copy that the playlist lists alone and that does not fit the share plays as an encode instead, whatever the copy's range. When that encode is SDR and the copy would have played HDR, the server names the format change `HDR_NOT_KEPT` (ADR 0106). Viewer messages call the upload budget "the server's configured upload limit" (ADR 0106). The copy still plays over the share when no encode can start. A copy in Original always plays (ADR 0050). A stream session that replaces another after a lower variant beside the copy fails follows the same rule, and its encode leaves the failed lower variant's encode out (ADR 0013).
 _Avoid_: bandwidth limit, bandwidth cap, upload limit (in code and docs, where it names the worker's segment upload limit), quota, throttle
 
 **Connection hint**:
@@ -546,7 +560,7 @@ _Avoid_: ignored file (a regular file whose name the ignore rules drop, which St
 
 **Take over**:
 To set a library operation's id on a pending artwork request for the same item, so the operation waits on that request (ADR 0027).
-The pending request may carry no operation id, as with a file-watcher request, or the id of an operation that has ended.
+The pending request may carry no operation id, as with a request from a file change that the library watcher reported, or the id of an operation that has ended.
 Taking over a request that waits to retry runs the request again at once.
 The operation also sets the operation's id on the request's results of the current generation that no retry will replace.
 _Avoid_: claim, adopt, reassign
@@ -669,7 +683,7 @@ _Avoid_: speed, quality setting, profile (a codec profile is a different fact)
 ### Worker capacity
 
 **Capacity**:
-The number of probes of one kind, or the number of subtitle extractions, that a worker accepts at once. The kinds of probe are playback probes, background probes, and keyframe packet scans together with bitrate scan chunks. Each worker grants its own capacities, and the server never sends a probe or a subtitle extraction beyond a granted capacity (ADR 0074, ADR 0113). A capacity of 0 accepts nothing of that kind. Job attempts have no capacity: encoder headroom decides which encodes run, and the worker's memory budget only guards against runaway output (ADR 0044, ADR 0037).
+The number of probes of one kind, or the number of subtitle extractions, that a worker accepts at once. The kinds of probe are playback probes, background probes, and keyframe packet scans together with bitrate scan chunks. Each worker grants its own capacities, and a server instance never sends a probe or a subtitle extraction beyond a granted capacity. Several server instances together can exceed a capacity, and the worker refuses the excess (ADR 0074, ADR 0113). A capacity of 0 accepts nothing of that kind. Job attempts have no capacity: encoder headroom decides which encodes run, and the worker's memory budget only guards against runaway output (ADR 0044, ADR 0037). Until the headroom model decides, a worker also refuses encodes beyond its own maximum, and the server treats that refusal as a memory refusal (ADR 0089).
 _Avoid_: limit (unqualified), quota, concurrency, playback slots, job slots
 
 **Playback probe**:
@@ -883,6 +897,21 @@ How the GraphQL schema limits the data lost when a field fails (ADR 0117).
 
 **Failure presentation**:
 How a client decides where to show a failure based on what the viewer can still do on the current screen (ADR 0117).
+
+### Processes
+
+**Server instance**:
+One running `streamarr-server` process.
+Docker Compose runs one server instance, and Kubernetes runs several server instances with the same role behind the Istio ingress gateway (ADR 0119).
+A server instance keeps the playback sessions and stream sessions that it handles in its own memory.
+Each worker opens one worker session per server instance (ADR 0069).
+_Avoid_: replica (ADR 0018's earlier word), node (a Kubernetes machine), pod (where Kubernetes runs a server instance), server (where one process is meant), cluster member
+
+**Library watcher**:
+The separate Rust service that watches every library folder and reports each changed or deleted path to the server through JetStream (ADR 0121).
+Each deployment runs one library watcher.
+The library watcher never reads a database, and the server decides which reported changes to process.
+_Avoid_: file watcher, directory watcher, folder watcher, scanner (a scan is a library operation)
 
 ### Notifications
 

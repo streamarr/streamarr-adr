@@ -1,0 +1,81 @@
+= ADR 0121: A Separate Rust Library Watcher Reports Changed and Deleted Paths, and the Server Decides Which Changes Matter
+
+== Status
+
+Accepted
+
+== Context
+
+The server process watched every library folder.
+The server waited for each changed file to stop changing and then processed the file.
+Several server instances can now run against one database (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+If every server instance watched every folder, every server instance would process every change.
+The server's Java library for watching folders has had no commit since June 2025.
+
+== Decision
+
+Each deployment runs one library watcher.
+The library watcher is a Rust service with its own repository, image and release, like the transcode worker (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+Server instances never watch folders.
+
+image::diagrams/0121-library-file-changes.png[The Rust library watcher gets the library list and later updates through NATS without reading a database. The watcher waits for a modified file to stop changing. The watcher reports each path and retries until JetStream acknowledges the message. The work queue keeps the newest message per path. One server instance identifies /media/film.mkv as a changed media file. Another identifies /media/film.en.srt as a deleted subtitle file. Each instance acknowledges the message after the transaction commits. If the acknowledgment is lost, JetStream delivers the message again. The server applies the change only once.]
+
+=== The library watcher knows paths, not media
+
+The library watcher has no database driver and never connects to PostgreSQL.
+The library watcher mounts the media library read-only at the server's path, so the paths in its messages match the server's paths.
+At startup and after every reconnect to NATS, the library watcher requests the library list until a server instance answers.
+Library events then tell the library watcher when the server adds or removes a library.
+
+The library watcher reports every file change under a library folder, including deletions.
+For a new or modified file, the library watcher waits until the file stops changing.
+Each message names one path and says only whether the file changed or was deleted.
+The library watcher matches each path to the library with the longest matching folder, compared by whole path components.
+
+=== JetStream carries each change to one server instance
+
+The library watcher publishes each change to a JetStream work queue and retries until JetStream acknowledges the message.
+The work queue keeps only the newest message for each path.
+Two library watchers that overlap during a rollout therefore leave one message per path.
+One server instance handles each message.
+The server instance acknowledges the message after its transaction commits.
+JetStream delivers the message again when an acknowledgment is lost, and the server applies each change only once.
+link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120] decides how the messages are defined.
+
+=== The server decides which changes matter
+
+The server decides which files to ignore, which extensions to reject and which files are subtitle files.
+The server processes a reported media file or subtitle file as the server did when the server watched folders itself.
+The library watcher therefore needs no release when the rules for files change.
+
+The library watcher logs a warning when its event buffer overflows.
+A scan picks up any change that the library watcher misses (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
+The server and the library watcher upgrade together, as the server and the workers do.
+
+Explicitly deferred:
+
+* Scheduled scans, which a separate issue covers.
+* Changes that other machines make on network mounts.
+
+== Consequences
+
+* Every deployment runs one more service and NATS.
+* Each file change reaches one server instance, whichever server instances run.
+* The library watcher sees no change that another machine makes on an NFS or SMB mount, because Linux inotify reports only changes through the local kernel.
+The Java watcher had the same limit.
+Scans pick up those changes.
+* Docker Compose adds no second Java virtual machine.
+* The rules for which files matter stay in one repository.
+
+== Rejected Alternatives
+
+* Every server instance watches every folder — every server instance would process every change.
+* A Spring Boot library watcher — every Docker Compose deployment would run another Java virtual machine.
+* A library watcher that filters files — the rules for files would live in two repositories.
+* A library watcher that reads PostgreSQL — the library watcher would need database credentials.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1211[streamarr/streamarr-server#1211]
+* https://docs.rs/notify/latest/notify/[The `notify` crate]
+* https://docs.nats.io/nats-concepts/jetstream/streams[NATS: JetStream streams]

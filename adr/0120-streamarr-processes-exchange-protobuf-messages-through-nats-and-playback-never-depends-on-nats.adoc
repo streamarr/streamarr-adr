@@ -1,0 +1,109 @@
+= ADR 0120: Streamarr Processes Exchange Protobuf Messages Through NATS, and Playback Never Depends on NATS
+
+== Status
+
+Accepted
+
+== Context
+
+Several server instances can run against one database (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+A client can open a GraphQL subscription on any server instance (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
+Spring application events reach only listeners in the same process (link:0010-spring-application-events.adoc[ADR 0010]).
+The library watcher runs as a separate service (link:0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc[ADR 0121]).
+Processes therefore need to exchange events and durable work.
+The server already defines the worker contract in protobuf, in a Buf module that holds nothing else (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+
+== Decision
+
+=== NATS carries messages between processes
+
+Server instances and the library watcher exchange messages through NATS.
+Plain NATS carries events.
+JetStream carries durable work, such as the file changes of ADR 0121.
+Workers never connect to NATS and keep using only the worker session (link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069]).
+
+Spring application events stay inside one process.
+Each server instance delivers its own events directly to its local subscribers.
+A bridge publishes an event to NATS when another process needs the event.
+For a change inside a transaction, the bridge publishes after the transaction commits.
+Each message names the server instance that published the message, and each server instance skips its own messages.
+
+image::diagrams/0120-subscriptions-across-instances.png[The first server instance sends libraryAdded directly to local subscribers even during a NATS outage. After the transaction commits, a bridge publishes the library and instance identifiers to NATS. The first instance skips its own message. Two other instances read the library from PostgreSQL and send libraryAdded to their subscribers. Each playback message carries the session state and names the Account and Profile. The message omits the playback token. Each instance also publishes a snapshot of its active streams.]
+
+=== Subscribers on every server instance receive changes
+
+For data in PostgreSQL, an event carries identifiers, and the receiving server instance reads the current state from PostgreSQL.
+Library events, probe events, watch state changes and subtitle extraction events follow that path.
+Playback sessions and active streams exist only in memory, so their messages carry the state itself.
+
+The server instance that holds a playback session publishes each change of the playback session's state, without the playback token.
+A server instance with a subscription to that playback session checks ownership and live authority as for a local playback session.
+That server instance then issues its own playback token for the subscriber's stream URLs.
+
+Each server instance publishes a snapshot of its active streams periodically and whenever an active stream changes.
+The active-streams view and the shared upload budget read the newest snapshot of every server instance.
+A server instance discards a snapshot that stops arriving.
+
+=== A lost message loses no state
+
+Processes may disagree briefly but converge without intervention.
+When a server instance reconnects to NATS, the server instance ends every subscription that receives events through NATS with `SUBSCRIPTION_OVERFLOW`.
+Clients then subscribe again and query again, as ADR 0042 requires.
+The server keeps no outbox.
+
+Playback never depends on NATS.
+During a NATS outage, players fetch segments, workers encode, and playback GraphQL requests keep working.
+Each server instance keeps delivering its own events to local subscribers.
+A server instance starts without NATS and connects when NATS returns.
+
+=== One Buf module defines every message
+
+One Buf module in the server repository defines every message between Streamarr processes.
+The module holds the worker contract, every NATS event and every JetStream message.
+Each NATS subject pattern carries exactly one message type, in protobuf's binary format, with no schema identifier and no type header.
+When a subject carries several kinds of events, one `oneof` groups the kinds.
+A server instance skips an event whose `oneof` case the server instance does not recognize.
+
+Every message stays compatible on the wire before and after 1.0 (link:0075-worker-contract-changes-stay-wire-compatible.adoc[ADR 0075]).
+During a rolling update, old and new server instances read each other's messages, and JetStream keeps messages across upgrades.
+The worker and the library watcher build with code that the Buf Schema Registry generates from the module, and keep no copy of the definitions.
+
+=== A Passport identifies an Account or Profile
+
+No message between Streamarr processes carries an access token or a playback token.
+The server verifies each token when a request arrives.
+When a recipient needs to identify an Account or Profile, the message carries a Passport.
+A Passport holds an Account identifier and optionally a Profile identifier, and no token or signature.
+The recipient trusts a Passport because the deployment limits which processes reach NATS.
+On Kubernetes, the mesh requires mutual TLS for NATS and admits only server instances and the library watcher (link:0035-worker-uses-spring-boot-and-mesh-transport-security.adoc[ADR 0035]).
+On Docker Compose, Streamarr trusts the Compose network and never publishes the NATS port.
+
+Explicitly deferred:
+
+* Moving db-scheduler's work to JetStream work queues (https://github.com/streamarr/streamarr-server/issues/1219[streamarr/streamarr-server#1219]).
+* NATS credentials and subject permissions.
+
+== Consequences
+
+* Both deployments run NATS, and JetStream stores its messages on a volume.
+* During a NATS outage, a playback subscription on a server instance that does not hold the playback session pauses.
+The active-streams view and the upload budget use the last snapshots until the snapshots expire.
+* Server instances that start stream sessions within the same few seconds can briefly exceed the upload budget together.
+* A process that reaches NATS can read every playback session's state and publish false state with a forged Passport.
+A forged message alone gives no viewer another Profile's stream, because the playback token must name the stream session's owner.
+* Continuous integration checks every change to the shared definitions in one place for Java and Rust.
+
+== Rejected Alternatives
+
+* PostgreSQL `LISTEN` and `NOTIFY` — the server would need the dedicated connection and session-mode pooler that ADR 0018 retired.
+* Kafka — Kafka needs far more resources than NATS for this load.
+* An outbox or reconcilers — subscribers query again after a gap.
+* A schema registry — a registry adds a service to each deployment, and every Streamarr service builds from generated code.
+* A header that names the message type — the subject already names the type.
+* An HMAC on each Passport — every server instance would hold the key, so a compromised server instance could still forge a Passport.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1211[streamarr/streamarr-server#1211]
+* https://docs.nats.io/nats-concepts/jetstream[NATS: JetStream]
+* https://buf.build/docs/bsr/[Buf Schema Registry]

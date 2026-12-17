@@ -15,9 +15,8 @@ An unmerged draft let the server dial inbound worker endpoints.
 Under that draft, the server had to discover worker endpoints.
 The draft also required endpoint-binding leases, monotonic generations and durable command state.
 That machinery solves multi-replica and crash-recovery problems.
-Streamarr runs exactly one server replica (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
-The server keeps stream sessions only in memory.
-Inside that topology, the connection that a worker holds open already says which worker is alive.
+Each server instance keeps its stream sessions only in memory (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
+A worker's open connection to a server instance already says which worker is alive.
 
 == Decision
 
@@ -26,8 +25,9 @@ The live worker session fences the worker's job attempts.
 
 === Workers dial out
 
-Each worker opens one long-lived bidirectional gRPC call to the server.
-This call is the worker session.
+Each worker opens one long-lived bidirectional gRPC call to each server instance.
+Each call is a worker session.
+One configured address leads the worker to every server instance (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
 The server never dials a worker for work.
 A worker needs no advertised endpoint, NAT traversal or endpoint discovery.
 A worker exposes a port only for orchestrator health checks.
@@ -47,29 +47,31 @@ Bulk bytes therefore never hold up a command.
 
 === The live worker session is the fence
 
-The server keeps its registry of workers in memory.
+Each server instance keeps its registry of workers in memory.
 A worker belongs to the registry only while its worker session is open.
-When a worker session closes, the server removes the worker from the registry.
-The server then stops every job attempt that the worker owns.
+When a worker session closes, the server instance removes the worker from the registry.
+The server instance then stops the worker's job attempts.
+The worker likewise stops only the job attempts of the worker session that the worker lost.
 A new worker session with the same worker id replaces the old worker session.
 The server treats the old worker session as closed.
 
 A job transcodes one variant of a stream session.
 Each variant is its own job, so one variant's failure leaves the other variants playing.
 Each time the server dispatches a job, the server creates a job attempt with a fresh id.
+Each server instance dispatches only its own job attempts, through its own worker session.
+The worker sends a job attempt's uploads and reports to the same server instance.
 Job attempt ids are unique, not ordered.
 
 The server refuses any event, result or upload that comes from an old worker session or an old job attempt.
 Fresh job attempt ids and worker session ownership replace generations, leases, durable command ledgers and capacity reservations.
-When the server restarts, every worker session closes.
-Workers reconnect.
+When a server instance restarts, the server instance's worker sessions close, and workers reconnect.
 
-The fence holds only while one server replica runs.
+Each server instance fences only its own job attempts.
 The fence must not grow into an implicit distributed registry.
 
 === Workers see media and the contract only
 
-Workers never connect to the Streamarr database.
+Workers never connect to the Streamarr database or to NATS (link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120]).
 A job identifies its media with a `MediaSourceRef`.
 A `MediaSourceRef` consists of a source namespace id and a relative key.
 The worker uses the source namespace id to select a mount mapping that the operator configures on each worker.
@@ -87,9 +89,7 @@ ADR 0035 decides how deployments protect the worker session.
 
 Explicitly deferred:
 
-* several server replicas, worker-session affinity and failover;
 * recovering job attempts durably across a server restart;
-* a message broker between server replicas;
 * delivering segments from a worker straight to a client or to an object store.
 
 == Consequences
@@ -98,17 +98,17 @@ Explicitly deferred:
 * A worker never needs database credentials.
 * If the worker session is lost, the worker's work ends at once.
   The server needs no cleanup state.
-* When the server restarts, the server discards all job attempts.
-  Players recover through new stream sessions.
+* When a server instance restarts, the server instance discards its job attempts.
+  Players recover through the signed decisions of ADR 0119.
 * A stale worker cannot publish results or segments after the server has moved the work elsewhere.
-* To run several server replicas, Streamarr must deliberately add worker-session affinity or a broker.
+* Each worker keeps one worker session per server instance.
 
 == Rejected Alternatives
 
 * Inbound worker endpoints — inbound endpoints cause problems with reachability, NAT, discovery and endpoint binding. An outbound worker session removes those problems.
 * PostgreSQL as the worker message bus — workers stay independent of the database. Workers communicate only through the typed contract.
-* A message broker as a requirement — a broker adds deployment cost before several server replicas need a broker.
-* Monotonic generations, durable command ledgers, fenced leases and capacity reservations — fresh job attempt ids and worker session ownership suffice with one server replica.
+* Workers on the message broker — the worker session already carries the work.
+* Monotonic generations, durable command ledgers, fenced leases and capacity reservations — fresh job attempt ids and worker session ownership suffice.
 
 == References
 

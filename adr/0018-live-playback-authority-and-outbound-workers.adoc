@@ -17,8 +17,8 @@ link:0017-playback-enforcement-lifecycle.adoc[ADR 0017] proposed to replace the 
 An unmerged draft extended that machinery with generations, leases and durable command state.
 Those designs solved multi-replica and crash-recovery problems before one remote variant could play.
 
-Streamarr runs one server process against its database, together with zero or more transcode workers.
-Inside that topology, a live database check and an in-memory stream session are smaller and stronger than a persisted lifecycle.
+Streamarr runs one or more server instances against one database, together with zero or more transcode workers (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+A live database check and an in-memory stream session are smaller and stronger than a persisted lifecycle.
 
 == Decision
 
@@ -30,15 +30,12 @@ This ADR replaces ADR 0017.
 
 A stream session is a runtime aggregate that the server keeps in an in-memory registry.
 Streamarr stores no stream-session row, playback state machine, termination intent, generation, lease or cleanup ledger.
-When the server restarts, the server discards every stream session.
-Clients start new stream sessions.
+Each server instance keeps the stream sessions that the server instance handles in its own registry.
+Server instances share no registry.
+A server instance that stops loses its stream sessions.
+A later stream request with valid signed decisions lets any server instance start the playback session and the stream session again (ADR 0119).
 In this ADR, "playback" names the token and request surface.
 The term "stream session" names the runtime aggregate.
-
-Exactly one server replica runs against a database at a time.
-link:0027-library-operations-are-durable-jobs.adoc[ADR 0027] relies on that single replica.
-Stream sessions depend on that single replica.
-The worker sessions of link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069] depend on the single replica too.
 
 === One live check guards every playback request
 
@@ -52,7 +49,7 @@ The server uses Cedar policies to decide whether the check allows the request (l
 
 Each playback token names one stream session.
 The server denies a request for another stream session before the server queries the database.
-The server returns `404` without querying the database when a request names a stream session that the registry no longer holds.
+The server returns `404` without querying the database when a request names a stream session that the registry does not hold and carries no valid signed decisions.
 The server will apply content-policy rules in the same check.
 Streamarr will not reintroduce policy-version claims for content-policy rules.
 
@@ -64,12 +61,7 @@ Every other authorization decision also reads current state from the database, a
 The server does not check the session on ordinary API requests, so a revoked session keeps ordinary API access until its access token expires (ADR 0016).
 Streamarr keeps no token version counters and no notification feed for ordinary API tokens.
 
-image::diagrams/0018-live-playback-check.png[A playback request reaches the single server. The server returns 404 when the in-memory stream-session registry holds no matching stream session. Otherwise the server checks live authority against PostgreSQL and either serves the playlist, segment or file, or denies the request. After a revocation commits, the server denies the next request it checks. A server restart empties the registry.]
-
-Explicitly deferred:
-
-* multiple server replicas;
-* stream sessions that survive a restart or move between replicas.
+image::diagrams/0018-live-playback-check.png[A playback request reaches one server instance. The server returns 404 when the instance's in-memory registry holds no matching stream session and the request carries no valid signed decisions. Otherwise the server checks live authority against PostgreSQL and either serves the playlist, segment or file, starting a missing stream session again first, or denies the request. After a revocation commits, the server denies the next request it checks. A server instance restart empties the instance's registry.]
 
 == Consequences
 
@@ -77,11 +69,10 @@ Explicitly deferred:
 * A revoked session keeps ordinary API access until its access token expires.
 * The server reads authority data from PostgreSQL for every playback request.
   The authority data therefore needs indexes that keep the live check cheap.
-* When the server restarts, every stream session ends.
-  Players must start a new stream session.
-  Streamarr accepts that cost instead of recovering stream sessions.
+* A stream session survives the loss of its server instance only through the signed decisions in its URL.
+  Streamarr stores no stream session.
 * Retiring the counters removed the version claims, the counters' cache and listener, the dedicated notification connection and the requirement for a session-mode pooler.
-* To run several server replicas, Streamarr must deliberately add stream-session affinity or shared state.
+* Several server instances rely on the gateway's routing by playback session, not on shared state (ADR 0119).
   The in-memory registry must not grow into an implicit distributed registry.
 
 == Rejected Alternatives
@@ -100,6 +91,7 @@ Explicitly deferred:
 * link:0027-library-operations-are-durable-jobs.adoc[ADR 0027: Library Operations Are Durable Jobs]
 * link:0045-clients-direct-play-covered-files-and-use-platform-players.adoc[ADR 0045: In Original Quality, a Client Direct-Plays Each File Its Capability Declaration Covers, and Each Client Uses Its Platform's Own Player]
 * link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069: Transcode Workers Dial Out to the Server]
+* link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119: Stream URLs Carry Signed Decisions]
 * https://github.com/streamarr/streamarr-server/issues/211[streamarr/streamarr-server#211: Persist stream sessions in PostgreSQL]
 * https://github.com/streamarr/streamarr-server/issues/213[streamarr/streamarr-server#213: Retire token version counters with live playback authority]
 * https://github.com/streamarr/streamarr-server/pull/223[streamarr/streamarr-server#223: Adopt fenced distributed transcoding architecture]

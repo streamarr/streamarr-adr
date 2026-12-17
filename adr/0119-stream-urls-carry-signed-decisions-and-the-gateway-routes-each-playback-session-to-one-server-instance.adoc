@@ -9,21 +9,21 @@ Accepted
 Every server restart or update ended every stream session, and each viewer's player showed an error.
 link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] kept stream sessions only in memory and allowed one server process per database.
 Kubernetes therefore ran one server instance, and a ServerAdmin could not spread viewers or library operations across machines.
-link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120] decides how processes exchange messages.
-link:0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc[ADR 0121] moves folder watching into a separate service.
+link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120] and link:0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc[ADR 0121] decide how processes exchange messages and where folder watching runs.
 
 A server instance is one running `streamarr-server` process.
 This ADR replaces ADR 0018's rule of one server process per database.
 
 == Decision
 
-image::diagrams/0119-several-server-instances.png[On Docker Compose, the player retries the same stream URL while the server restarts. The library watcher runs in a separate container. On Kubernetes, the Istio ingress gateway uses ring hash on ps to route stream requests and playback GraphQL requests over HTTP to one pod. If the pod stops, another pod handles the next retry. Each worker opens one worker session per server instance. In both deployments, the server verifies the signature and checks live authority in PostgreSQL. The server uses the signed decisions to start both sessions again. The requested variant starts at the requested media segment.]
+image::diagrams/0119-several-server-instances.png[On Docker Compose, the player retries the same stream URL while the server restarts. The library watcher runs in a separate container. On Kubernetes, the Istio ingress gateway uses ring hash on ps to route stream requests and playback GraphQL requests over HTTP to one pod. If the pod stops, another pod handles the next retry. Each worker opens one worker session per server instance. In both deployments, the server verifies the signature and checks live authority in PostgreSQL. The server uses the signed decisions to start both sessions again. For HLS, the requested variant starts at the requested media segment.]
 
 === The stream URL carries signed decisions
 
 When a stream session starts, the server signs a record of its choices and puts the signed decisions in every stream URL.
 The signed decisions hold every choice that another server instance needs to reproduce the advertised stream.
-The server therefore chooses each variant's encoder backend and encoder preset when the stream session starts (link:0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc[ADR 0098]).
+The server therefore chooses each variant's encoder backend and encoder preset when the stream session starts (link:0009-h264-plus-av1-codec-strategy.adoc[ADR 0009], link:0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc[ADR 0098]).
+Every job attempt of a variant uses the signed encoder backend and encoder preset.
 The signed decisions are a JSON Web Token signed with the playback token's key.
 The signed decisions carry a token type of their own, so a client cannot present the signed decisions as a playback token.
 
@@ -32,26 +32,25 @@ A server instance that lacks the stream session named in a stream request follow
 * Without valid signed decisions, the server instance returns `404` without querying PostgreSQL.
 * With valid signed decisions, the server instance checks live authority in PostgreSQL.
 When the check allows the request, the server instance starts the playback session and the stream session again with their identifiers.
-The requested variant starts at the requested media segment, as in a relocation.
-* Without an open worker session or without PostgreSQL, the server instance returns an empty `503` (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]), and the player retries.
+For HLS, the requested variant starts at the requested media segment, as in a relocation.
+A direct-play request resumes its byte range from the source.
+* Without PostgreSQL, or for HLS without an open worker session, the server instance returns an empty `503` (link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019]), and the player retries.
 * When the server instance cannot reproduce the stream session, the server instance returns `404`.
-The player then starts a new playback session at the viewer's position without asking (link:0090-an-idle-stream-session-keeps-its-segments-for-a-set-retention-and-a-short-disk-ends-the-longest-idle-first.adoc[ADR 0090]).
+The player then starts a new playback session at the viewer's position (link:0090-an-idle-stream-session-keeps-its-segments-for-a-set-retention-and-a-short-disk-ends-the-longest-idle-first.adoc[ADR 0090]).
 
 Choices that start no new stream session, such as an audio rendition picked by name, stay with the server instance that holds the playback session.
 A new stream session gets new signed decisions.
 Releases promise no compatibility for signed decisions.
 
 Signed decisions grant no access.
-Every playback request still needs a playback token and ADR 0018's live authority check.
+Every stream request still needs a playback token and ADR 0018's live authority check.
 The playback token must name the Account and Profile for which the server signed the decisions.
-The server reads its token signing key from a mounted file, so tokens and signed decisions stay valid across restarts (link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016]).
+Every server instance uses the same persistent token signing key, so tokens and signed decisions stay valid across restarts (link:0016-authentication-mechanisms-and-session-security.adoc[ADR 0016]).
 
 === Docker Compose runs one server instance
 
 Docker Compose runs one server instance, one library watcher, PostgreSQL, NATS and workers on one machine.
-A ServerAdmin needs no new settings.
 During a restart or an update, the player retries the same stream URL until the new process answers and starts both sessions again.
-Docker Compose never runs several server instances.
 
 === Kubernetes runs several server instances behind the gateway
 
@@ -60,15 +59,15 @@ Every server instance has the same role.
 The client chooses each playback session's identifier, a canonical lowercase UUID.
 The client sends the identifier as the `ps` query parameter on every stream request and every playback GraphQL request over HTTP.
 The gateway hashes `ps` with ring hash, Istio's default consistent hash, so one playback session's requests reach one server instance.
-When that server instance stops, the next request reaches another server instance, which starts both sessions again.
+When that server instance stops, the next stream request reaches another server instance, which starts both sessions again.
+A playback GraphQL request that arrives first gets the usual missing-session response, and the client retries after the stream resumes.
 
 Kubernetes, Istio and NATS keep their default failure handling.
 Pod readiness depends only on the server process, never on PostgreSQL, NATS or workers.
 Each worker opens one worker session per server instance (link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069]).
 Each server instance keeps its own segment folder.
 All server instances share one volume for artwork and subtitle documents.
-No message ends the old copy of a moved stream session.
-ADR 0090's stream session timeout and retention time end the old copy.
+ADR 0090's stream session timeout and retention time end the old copy of a moved stream session.
 
 Explicitly deferred:
 
@@ -87,7 +86,7 @@ When the restart outlasts the player's retries, the player starts a new playback
 A rolling update moves every playback session at least once.
 * When a node fails, the node's viewers wait until Kubernetes marks the node unhealthy.
 * The old copy of a moved stream session keeps encoding until the stream session timeout.
-* A late request can start a stopped stream session again on another server instance.
+* A late stream request can start a stopped stream session again on another server instance.
 * During a network partition, two server instances may encode the same stream session with the same initialization segment and segment list.
 * The first rollout ends every earlier stream session, and so does each release that changes the format of signed decisions.
 
@@ -97,7 +96,6 @@ A rolling update moves every playback session at least once.
 * A NATS request subject per playback session — application code would route what the gateway already routes by `ps`.
 * A GraphQL header in place of `ps` — the gateway would need two Envoy clusters whose hash tables match only by an implementation detail.
 * Maglev — when a host leaves, Maglev moves about twice as many keys as ring hash.
-* Outlier detection — Kubernetes defaults and player retries already cover a failed node.
 * A StatefulSet — a failed node's stream sessions stay unavailable until someone force-deletes the pod.
 * Signed decisions in protobuf — clients carry the record, so the server keeps the playback token's standard format.
 

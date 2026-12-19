@@ -150,6 +150,7 @@ None at present.
 - [ADR 0119: Stream URLs Carry Signed Decisions, and the Gateway Routes Each Playback Session to One Server Instance](adr/0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc)
 - [ADR 0120: Streamarr Processes Exchange Protobuf Messages Through NATS, and Playback Never Depends on NATS](adr/0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc)
 - [ADR 0121: A Separate Rust Library Watcher Reports Changed and Deleted Paths, and the Server Decides Which Changes Matter](adr/0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc)
+- [ADR 0122: PostgreSQL and db-scheduler Keep Durable Work, and NATS Only Tells Server Instances When to Check](adr/0122-postgresql-and-db-scheduler-keep-durable-work-and-nats-only-tells-server-instances-when-to-check.adoc)
 
 ## Domain language
 

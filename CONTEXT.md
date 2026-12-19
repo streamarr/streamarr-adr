@@ -518,9 +518,13 @@ _Avoid_: workflow, scheduled task (the db-scheduler record that runs a job)
 
 **Library operation**:
 The job that scans a library, refreshes it, or removes its items with missing files.
-A library has at most one at a time, and `Library.status` shows its kind while it runs.
 The mutation that requests a library operation stores the operation, and storing the operation marks the library busy.
-_Avoid_: library task (a task is a portion of a job), library work (when naming one operation), claim (for storing a library operation)
+A library operation stays open until the operation ends, even while the library shows `STOPPING`.
+A library has at most one open library operation, which is the library's current operation.
+`Library.status` shows the current operation's kind while the operation runs.
+When a library operation ends, Streamarr records the operation's conclusion and keeps the operation in the library's history until the library is removed (ADR 0027).
+The history holds only ended operations, so the current operation never appears in the history.
+_Avoid_: library task (a task is a portion of a job), library work (when naming one operation), claim (for storing a library operation), running operation or active operation (for the open operation, which stays open while the library shows `STOPPING`)
 
 **Removal**:
 Removing a library's items with missing files (ADR 0038).
@@ -552,6 +556,13 @@ It is not an attempt history: an attempt that crashes records nothing.
 A soft link that a scan skips is a skipped file, not an item result.
 _Avoid_: attempt history, attempt log, job result
 
+**Completion event**:
+An event that tells a waiting library operation that an item result may have changed (ADR 0122).
+Probe events say that a probe attempt ended, and artwork result events say that an artwork step recorded a result.
+The event names subjects, and the operation reads each named subject's item result from PostgreSQL.
+A completion event alone never makes the operation stop waiting, because a probe attempt can end while the probe still waits for a free worker.
+_Avoid_: result message (the event carries no result), wake-up (a message that tells a scheduler that work may be due)
+
 **Skipped file**:
 A file-system entry that a scan's walk skips instead of reading, stored for the library with a typed reason (ADR 0101).
 The reasons are `SOFT_LINK`, `UNSUPPORTED_FILE_TYPE` (a file whose extension is not a supported video type and that the ignore rules keep) and `UNREADABLE` (an entry whose attributes the scan cannot read after it lists the entry).
@@ -576,6 +587,12 @@ _Avoid_: main images, required artwork
 A persisted db-scheduler task instance, as distinct from its registered task definition: the one that runs each library operation, or a step that must survive a restart, such as a probe.
 Use the term only at the scheduling boundary.
 _Avoid_: task (unqualified), job
+
+**Wake-up**:
+A NATS message that tells the other server instances to check one scheduler for due scheduled tasks (ADR 0122).
+A server instance sends a wake-up after the transaction that schedules or reschedules the work commits.
+A wake-up carries no work, so a lost wake-up only delays the work until a later check finds the work.
+_Avoid_: job message or work message (a wake-up carries no work), notification (a Notification is a stored note to an Account), completion event (an event that tells a waiting library operation that a result may have changed), signal, ping
 
 **Execution**:
 One run of a library operation by the operation's scheduled task.

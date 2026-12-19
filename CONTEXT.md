@@ -550,16 +550,16 @@ _Avoid_: try, retry (for the first attempt), run
 
 **Item result**:
 The latest recorded outcome of a step for a subject.
-An item result that counts for a library operation carries the operation's id.
+An artwork item result that counts for a library operation carries the operation's id.
 It is not an attempt history: an attempt that crashes records nothing.
 A soft link that a scan skips is a skipped file, not an item result.
 _Avoid_: attempt history, attempt log, job result
 
 **Completion event**:
-An event that tells a waiting library operation that an item result may have changed (ADR 0122).
-Probe events say that a probe attempt ended, and artwork result events say that an artwork step recorded a result.
-The event names subjects, and the operation reads each named subject's item result from PostgreSQL.
-A completion event alone never makes the operation stop waiting, because a probe attempt can end while the probe still waits for a free worker.
+An event that says that a probe attempt or a primary artwork attempt ended (ADR 0122).
+The event names one subject, such as a media file.
+A library operation that still waits for that subject reads the subject's probe state or item results from PostgreSQL.
+A completion event alone never ends the wait, because an attempt can end while the work still needs a result, as when a worker is busy.
 _Avoid_: result message (the event carries no result), wake-up (a message that tells a scheduler that work may be due)
 
 **Skipped file**:

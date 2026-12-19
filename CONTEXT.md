@@ -518,13 +518,12 @@ _Avoid_: workflow, scheduled task (the db-scheduler record that runs a job)
 
 **Library operation**:
 The job that scans a library, refreshes it, or removes its items with missing files.
+A library has at most one library operation at a time, which is the library's current operation.
+`Library.status` shows the operation's kind while the operation runs.
+A ServerAdmin can still read the operation's kind from the current operation while the library shows `STOPPING`.
 The mutation that requests a library operation stores the operation, and storing the operation marks the library busy.
-A library operation stays open until the operation ends, even while the library shows `STOPPING`.
-A library has at most one open library operation, which is the library's current operation.
-`Library.status` shows the current operation's kind while the operation runs.
-When a library operation ends, Streamarr records the operation's conclusion and keeps the operation in the library's history until the library is removed (ADR 0027).
-The history holds only ended operations, so the current operation never appears in the history.
-_Avoid_: library task (a task is a portion of a job), library work (when naming one operation), claim (for storing a library operation), running operation or active operation (for the open operation, which stays open while the library shows `STOPPING`)
+Streamarr deletes the operation when the operation ends (ADR 0027).
+_Avoid_: library task (a task is a portion of a job), library work (when naming one operation), claim (for storing a library operation), running operation or active operation (for the current operation, which stays current while the library shows `STOPPING`)
 
 **Removal**:
 Removing a library's items with missing files (ADR 0038).

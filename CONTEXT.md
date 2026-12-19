@@ -559,7 +559,7 @@ _Avoid_: attempt history, attempt log, job result
 An event that says that a probe attempt or a primary artwork attempt ended (ADR 0122).
 The event names one subject, such as a media file.
 A library operation that still waits for that subject reads the subject's probe state or item results from PostgreSQL.
-A completion event alone never ends the wait, because an attempt can end while the work still needs a result, as when a worker is busy.
+A completion event alone never ends the operation's wait, because an attempt can end while the work still needs a result, as when a worker is busy.
 _Avoid_: result message (the event carries no result), wake-up (a message that tells a scheduler that work may be due)
 
 **Skipped file**:

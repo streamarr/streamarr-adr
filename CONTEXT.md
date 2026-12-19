@@ -518,7 +518,7 @@ _Avoid_: workflow, scheduled task (the db-scheduler record that runs a job)
 
 **Library operation**:
 The job that scans a library, refreshes it, or removes its items with missing files.
-A library has at most one library operation at a time, which is the library's current operation.
+A library has at most one current operation.
 `Library.status` shows the operation's kind while the operation runs.
 A ServerAdmin can still read the operation's kind from the current operation while the library shows `STOPPING`.
 The mutation that requests a library operation stores the operation, and storing the operation marks the library busy.
@@ -559,7 +559,8 @@ _Avoid_: attempt history, attempt log, job result
 An event that says that a probe attempt or a primary artwork attempt ended (ADR 0122).
 The event names one subject, such as a media file.
 A library operation that still waits for that subject reads the subject's probe state or item results from PostgreSQL.
-A completion event alone never ends the operation's wait, because an attempt can end while the work still needs a result, as when a worker is busy.
+A completion event alone never ends the operation's wait, because an attempt can end while the work still needs a result.
+For example, a probe attempt ends without a result when the worker is busy.
 _Avoid_: result message (the event carries no result), wake-up (a message that tells a scheduler that work may be due)
 
 **Skipped file**:

@@ -589,7 +589,8 @@ _Avoid_: task (unqualified), job
 
 **Wake-up**:
 A NATS message that tells the other server instances to check one scheduler for due scheduled tasks (ADR 0122).
-A server instance sends a wake-up after the transaction that schedules or reschedules the work commits.
+A server instance sends a wake-up after the transaction that schedules or reschedules due work commits.
+For work that comes due later, a local timer sends the wake-up when the work comes due.
 A wake-up carries no work, so a lost wake-up only delays the work until a later check finds the work.
 _Avoid_: job message or work message (a wake-up carries no work), notification (a Notification is a stored note to an Account), completion event (an event that tells a waiting library operation that a result may have changed), signal, ping
 

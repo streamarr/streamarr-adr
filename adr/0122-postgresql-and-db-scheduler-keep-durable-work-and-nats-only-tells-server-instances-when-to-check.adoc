@@ -1,0 +1,119 @@
+= ADR 0122: PostgreSQL and db-scheduler Keep Durable Work, and NATS Only Tells Server Instances When to Check
+
+== Status
+
+Accepted
+
+== Context
+
+Several server instances share PostgreSQL and exchange messages through NATS (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119], link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120]).
+db-scheduler stores the server's scheduled work in PostgreSQL, so the work survives a restart.
+
+Several schedulers on each server instance look for due work in PostgreSQL.
+A waiting library operation looks in PostgreSQL for its results.
+Each server instance adds scheduler queries even when no work is due.
+
+== Decision
+
+=== PostgreSQL decides, and NATS prompts earlier checks
+
+PostgreSQL and db-scheduler keep the only durable record of the server's scheduled work.
+The server reads PostgreSQL to learn whether work exists, runs, succeeded or failed.
+A wake-up tells a scheduler that work may be due.
+A completion event tells a waiting library operation that a result may have changed.
+Neither message carries work or a result.
+Each message only prompts a server instance to check PostgreSQL sooner.
+The server reaches the same decision when a message never arrives.
+
+=== Wake-ups, local timers and worker sessions prompt checks
+
+When a server instance schedules or reschedules work that is due now, the instance waits for the transaction to commit.
+The instance then checks the work's scheduler and sends a wake-up through plain NATS.
+Each wake-up names one scheduler.
+Every other server instance that receives the wake-up checks that scheduler for due work.
+
+image::diagrams/0122-scheduler-wake-ups.png[Server instance A stores a probe request as a scheduled task in PostgreSQL. After the commit, A sends a wake-up through NATS. Server instance B then checks the probe scheduler. If B misses the wake-up, B finds the probe at the next periodic check.]
+
+For work that comes due later, the server instance sets a timer in memory when the transaction commits.
+When the work comes due, the timer prompts a check on that server instance and sends the wake-up.
+
+A worker session prompts checks only on the server instance that holds the worker session (link:0074-workers-grant-probe-capacities-and-playback-probes-go-first.adoc[ADR 0074]).
+
+=== Server instances limit how often they send wake-ups and request checks
+
+Wake-ups, local timers and worker sessions request checks.
+For each scheduler, each server instance applies one limit to these three causes.
+The first request prompts a check at once.
+While more requests arrive, the instance checks that scheduler at most once per second.
+New local work checks its scheduler at once, each time.
+The same limit applies to the wake-ups that each server instance sends.
+Each limit can add a second before another server instance checks.
+At shutdown, the send limit can instead suppress a released scheduled task's wake-up (link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc[ADR 0072]).
+Periodic checks and db-scheduler's checks after a full batch skip the check limit.
+
+=== Periodic checks find what the messages miss
+
+A server instance cannot tell that a message was lost.
+Each scheduler therefore also checks PostgreSQL periodically.
+The probe scheduler's interval must fit inside the time that playback waits for a probe (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
+The interval must also leave the probe time to run.
+Otherwise the server refuses to start.
+
+The server adds no checks while NATS is down or after NATS reconnects.
+
+=== A library operation waits for completion events between reads
+
+A scan waits for probes, and a scan or a refresh waits for primary artwork (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
+A completion event says that a probe attempt or a primary artwork attempt ended.
+Each event names one subject, such as a media file.
+Each wait listens for completion events before the wait first reads PostgreSQL.
+The wait can therefore receive the event for a result that the server stores during that read.
+
+image::diagrams/0122-scan-probe-results.png[A library scan listens for probe events before the scan reads the stored probe results in PostgreSQL. The scan then waits for events about pending probes. Each event names one media file, and the scan reads that file's probe state in PostgreSQL. If the worker was busy and the probe is still pending, the scan keeps waiting. An outcome that satisfies the request under ADR 0032, or a failure recorded since this request, ends the wait for that probe. The scan also reads all pending probes periodically.]
+
+An event prompts a wait to read only the named subjects that the wait still needs.
+PostgreSQL tells the wait whether the requested work still needs a result.
+A probe wait reads each file's probe state under ADR 0032.
+An artwork wait reads each subject's item results.
+Each wait groups the named subjects and reads the first group at once.
+While events keep arriving, each wait reads at most one group per check interval.
+By default, tasks group artwork events for less time than operations do.
+Each wait also reads all of its pending results periodically.
+The operation's artwork wait reads all of its pending artwork once more before the wait ends, because new artwork requests can join the wait.
+
+When a server instance receives a status change of any library, every scan on that instance that waits for probes reads the scan's pending probes again (link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120]).
+If probes remain, the scan checks for a stored stop.
+A stored stop ends the scan's probe wait.
+Each periodic read also checks for a stored stop, so a lost status event only delays the stop.
+A stop never ends an artwork wait, because a stop lets admitted tasks finish (link:0041-scans-and-refreshes-admit-tasks-through-an-adaptive-limit.adoc[ADR 0041]).
+
+When the server instance that runs the operation begins to shut down, the operation's probe and artwork waits end at once.
+A task's wait for the task's own artwork keeps the short time that ADR 0072 gives running work.
+
+Explicitly deferred:
+
+* Shorter delays before another server instance resumes the work of a server instance that stopped.
+
+== Consequences
+
+* Wake-ups let idle schedulers check less often.
+* Library operations, probes and playback continue during a NATS outage.
+* During a NATS outage, a server instance can find work from another server instance at the first periodic check after the work comes due.
+A waiting library operation can find a result from another server instance at the first periodic read after the result commits.
+* Streamarr runs both db-scheduler and NATS for work.
+* A missed wake-up delays work until the next prompted or periodic check, as does a server instance that stops before sending the wake-up.
+* A server instance that stops loses the wake-ups that its local timers would send.
+Another server instance can find the work at the first periodic check after the work comes due.
+
+== Rejected Alternatives
+
+* Move scheduled work to JetStream work queues — the server would send work outside the database transaction, so a crash after the commit could lose work.
+* PostgreSQL `LISTEN` and `NOTIFY` for wake-ups — each server instance would need a dedicated database connection, as ADR 0120 explains.
+* No periodic checks — a server instance can miss any wake-up or completion event.
+* One limit for all four causes — scans ran slower.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1219[streamarr/streamarr-server#1219]
+* https://github.com/streamarr/streamarr-server/issues/1211[streamarr/streamarr-server#1211]
+* https://github.com/kagkarlsson/db-scheduler[db-scheduler]

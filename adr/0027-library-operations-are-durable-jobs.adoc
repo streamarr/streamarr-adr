@@ -6,13 +6,10 @@ Accepted
 
 == Context
 
-link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] defines the contract for mutations that start library work.
-ADR 0026 leaves the execution protocol to this ADR.
+link:0026-mutation-payloads-and-error-channels.adoc[ADR 0026] defines the mutations that start library work and leaves the execution protocol to this ADR.
 
-Library work used to run on bare virtual threads.
-In-memory sets decided whether a library was busy.
-At startup, a crash-recovery service marked every busy library `UNHEALTHY`.
-Streamarr therefore discarded the work on restart and reported a failure that nobody caused.
+Library work can outlast a server instance.
+A restart must preserve unfinished work.
 
 A scan stays busy until every required result is recorded (https://github.com/streamarr/streamarr-server/issues/418[streamarr/streamarr-server#418]).
 A first scan can therefore run for hours.
@@ -43,7 +40,6 @@ Streamarr never queues library work.
 A scheduler dedicated to library operations runs the scheduled task.
 An execution that waits therefore never holds probe or artwork threads.
 Every execution starts from the beginning and skips completed work by the normal rules.
-Streamarr keeps no checkpoints.
 
 The folder can change between executions.
 Unless an execution completes a stored stop, the execution therefore first runs ADR 0038's library folder check.
@@ -62,9 +58,10 @@ The operation fails if an unexpected failure occurs or Streamarr cannot record a
 Subject-keyed steps, such as probes and artwork, do not belong to the operation.
 Reported file changes, playback and other operations require the same steps.
 An operation takes over a pending primary artwork request by setting the operation's id on the request.
-An operation waits by reading recorded results.
-The operation never waits on an in-process signal, because a result can arrive after a restart.
-A scan waits for a recorded probe outcome for each file as the scan found the file, whoever requested the probe.
+An operation learns from PostgreSQL whether the requested work still needs a result, because a result can arrive after a restart.
+A completion event only prompts an earlier read (link:0122-postgresql-and-db-scheduler-keep-durable-work-and-nats-only-tells-server-instances-when-to-check.adoc[ADR 0122]).
+The operation also reads all pending results periodically.
+link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032] decides when a scan stops waiting for a file's probe, whoever requested the probe.
 Scans and refreshes wait for primary artwork results that carry the operation's id.
 An operation never waits for person or company artwork.
 
@@ -91,22 +88,21 @@ A stopped operation skips the finishing steps it has not started and restores th
 *Requesters.*
 On a server-wide schedule, the System actor requests a scan for each idle library and skips busy libraries.
 A scheduled scan follows every rule of a scan that a ServerAdmin starts.
-Every library operation records its requester and keeps the requester across restarts.
+Every library operation keeps its id, requester and start time across executions.
+A ServerAdmin can read a library's current operation, including the operation's kind while the library shows `STOPPING`.
 
 *Several server instances.*
-Server instances share scheduled work (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
-db-scheduler lets one server instance run each execution.
+db-scheduler lets one server instance run each execution (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
 When a server instance fails during an execution, another server instance runs the operation again after db-scheduler finds the scheduled task dead.
 link:0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc[ADR 0072] defines how a shutdown interrupts an execution.
 
 Explicitly deferred:
 
-* Durable per-task request rows, until an operation needs membership beyond its id.
-Examples are a single-title refresh (https://github.com/streamarr/streamarr-server/issues/429[streamarr/streamarr-server#429]) or fix match (https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]).
+* Durable per-task request rows, until a single-title refresh (https://github.com/streamarr/streamarr-server/issues/429[streamarr/streamarr-server#429]) or fix match (https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]) needs membership beyond the operation's id.
 
 == Consequences
 
-* A restart no longer turns a busy library `UNHEALTHY`.
+* A restart alone never marks a busy library `UNHEALTHY`.
 * After a crash, a library stays busy until db-scheduler finds the lost scheduled task dead.
 * Scheduled scans read every library's storage, even when nothing changed.
 * After a ServerAdmin fixes the folder, a refresh marks the library `HEALTHY` without a full scan.
@@ -115,7 +111,7 @@ A share that unmounts during the refresh therefore shows up at the next operatio
 
 == Rejected Alternatives
 
-* Per-task request rows now — the operation's id on each request identifies the results the operation waits for.
+* Per-task request rows now — the operation's id on each primary artwork request identifies the artwork results that the operation waits for.
 * A workflow engine beside db-scheduler — Streamarr would need a second durable engine.
 Callers could not share a subject-keyed step.
 * Queueing or upgrading operations — a queue needs its own durable state.

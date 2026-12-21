@@ -743,10 +743,17 @@ _Avoid_: collection (a user-curated grouping), section
 **Added time**:
 When Streamarr counts an item as added to one library (ADR 0124).
 The first-scan period starts when a ServerAdmin adds the library and ends when a scan first finishes successfully.
-During the first-scan period, a new movie or episode takes the file's modified time.
-Later arrivals take the time the server found them.
-A movie or episode keeps its added time while the item remains without files.
-Streamarr restores a known added time if the title regains a file in the same library within 24 hours of departure.
+A scan can succeed even if a file fails to match.
+During the first-scan period, a new movie or episode takes the earliest modified time across its versions, using discovery time for invalid or missing dates.
+After the period ends, a new title takes discovery time.
+Each scan or watcher attempt reads the application clock at file discovery.
+The attempt that creates the item or attaches the file supplies the discovery time, even if an earlier attempt saw the file.
+A newly catalogued episode has no added time until its first file arrives.
+Migration gives existing movies and episodes their row creation time, even episodes that never had a file.
+A retained movie or episode keeps its added time without files.
+A recognized return in the same library within 24 hours of departure, inclusive, restores that time.
+A later return takes discovery time.
+Additional versions never lower either return date.
 A season or series takes the latest added time among its episodes with files.
 Without such episodes, the season or series has no added time.
 _Avoid_: creation time (when the server created the item or the file system created a file)
@@ -758,7 +765,7 @@ The Home shelf of Recently added cards for one library, newest added time first 
 One entry on Recently added, identified by the movie or series item's id (ADR 0124).
 A movie with a file has one card that opens the movie.
 A series has one card if at least one episode has a file.
-For a series, the card counts episodes with files whose added times fall in the 24 hours ending at the series' added time.
+For a series, the card counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
 The card opens the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:

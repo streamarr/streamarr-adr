@@ -1,0 +1,122 @@
+= ADR 0124: Recently Added Orders One Card per Movie or Series by Added Time
+
+== Status
+
+Proposed
+
+== Context
+
+A library's first scan can add years of movies in an afternoon.
+If Home sorts by row creation time, scan order decides which movies look new.
+A file upgrade can give an old movie a new row when the server processes the deletion first.
+A new episode leaves the series row's creation time unchanged.
+
+Viewers want to see what arrived together without one series filling the Recently added shelf.
+
+== Decision
+
+The library's Added sort and Recently added use the same added time.
+Added time belongs to an item in one library (link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039]).
+
+=== Movies and episodes
+
+The server sets and stores an added time for each movie and episode.
+The first-scan period starts when a ServerAdmin adds a library and ends when a scan first finishes successfully (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
+A stop, failure or restart leaves the period open.
+The server applies the same rules whether a scan finds the file or the library watcher reports the path (link:0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc[ADR 0121]).
+
+During that period, a new item takes the file's modified time.
+Each file that joins the item lowers the added time if the file has an earlier modified time.
+The server uses the application clock if the modified time is missing, lies in the future or falls on or before 1970-01-01T00:00:00Z.
+
+A copied file can retain an old modified time.
+After the first-scan period, the server therefore dates new items by the application clock at discovery.
+Additional versions preserve added time.
+
+Rescans of existing files, refreshes, metadata edits, fix match and server upgrades preserve added time.
+So do replacements, moves and renames that keep the same item.
+
+=== When a media title returns
+
+A movie or episode leaves when the server deletes the item or the item loses its last media file.
+If the item remains, the server keeps the departure time and added time on the item.
+For deleted items, a separate table keeps both times temporarily.
+Within each library, the key is the movie's provider id or the series' provider id with the season and episode numbers.
+A deleted unmatched item has no key and counts as new on return.
+
+When the same media title regains a file in the same library within 24 hours, the server restores the added time and clears the record.
+After more than 24 hours, the server uses the application clock.
+A scheduled job discards expired records.
+Removing a library discards the library's records.
+Adding the library again starts a new first-scan period.
+
+=== One card per movie or series
+
+A season or series takes the latest added time among its episodes with files.
+The transaction that changes an episode updates both stored times so the Added sort can use an index.
+`Movie`, `Episode`, `Season` and `Series` expose `addedAt` in the schema's usual time format.
+`createdOn` remains the audit field.
+
+`Library.recentlyAdded(first: Int, after: String)` returns a connection of Recently added cards with the authority and visibility of `Library.items`.
+Each card takes its `id` and `addedAt` from the top-level item, the movie or series.
+A distinct GraphQL type keeps the card separate from the item in the normalized cache (link:0048-clients-keep-live-lists-in-their-normalized-cache.adoc[ADR 0048]).
+
+Each movie has one card.
+A series has at most one card.
+The server groups episodes with files by added time.
+The group spans the 24 hours ending at the series' added time, including both endpoints.
+The `target` union tells clients which item to open.
+
+[cols="3,1,2",options="header"]
+|===
+|Arrivals | `target` | `episodeCount`
+|One movie | `Movie` | `null`
+|One episode | `Episode` | 1
+|Several episodes in one season | `Season` | Size of the group
+|Episodes across seasons | `Series` | Size of the group
+|===
+
+image::diagrams/0124-recently-added-card.png["Two episodes of season one arrive on Monday. A season two episode arrives exactly 24 hours after the first episode. The same card now targets the series and counts three episodes. A fourth episode arrives 28 hours later and takes the card alone. When that episode leaves, the card returns to the earlier group."]
+
+The shelf orders cards by added time, newest first.
+Both the shelf and the `ADDED` sort break ties by the top-level item's sort title from A to Z, then by id.
+Each keyset cursor carries all three values (link:0014-protocol-agnostic-pagination.adoc[ADR 0014]).
+
+=== Keeping the shelf current
+
+When a card appears or its added time, target or count changes, the server publishes the change after commit.
+`recentlyAddedCardChanged(libraryId: ID!)` delivers the card and the same edge as the query.
+When the newest group disappears, the server publishes the same card for the next group.
+Only the top-level item's departure removes the card.
+The existing `libraryItemRemoved` receipt supplies the id.
+After an episode changes, the `ADDED` edge in `libraryItemUpdated` carries the series' updated position.
+
+When the subscription opens and before each delivery, the server requires a selected Profile and `ViewProfileActivity` for that Profile (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
+NATS carries identifiers between server instances (link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120]).
+The server never coalesces card changes (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
+
+=== Explicitly deferred
+
+* Editing or importing added times, including reading NFO files.
+* Switching clients to the new fields.
+* Adding the Content Ceiling filter to `Library.items`.
+* Restoring a deleted unmatched item's added time through a durable catalog entry.
+
+== Consequences
+
+* The migration copies each existing movie's and episode's `created_on` to the added time.
+The migration derives season and series times and marks existing libraries' first scans complete.
+No rescan is necessary.
+* The 24-hour rule covers file upgrades without delaying removal under link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038].
+A quick return preserves added time even after an intentional deletion.
+* Clients can update the shelf without polling or querying after each change.
+A large scan can overflow a slow subscriber's queue, ending the operation.
+The client subscribes again and revalidates.
+
+== Rejected Alternatives
+
+* File creation time can be missing or indistinguishable from modified time on network storage.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1306[streamarr/streamarr-server#1306]

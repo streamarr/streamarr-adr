@@ -740,8 +740,23 @@ A set of folders the server scans, together with the items built from their file
 Removing a library deletes its items but leaves their catalog entries in place.
 _Avoid_: collection (a user-curated grouping), section
 
+**Added time**:
+When Streamarr counts an item as added to one library (ADR 0124).
+During the first-scan period, a new movie or episode takes the file's modified time.
+Later arrivals take the time the server found them.
+A file upgrade preserves the added time.
+A season or series takes the latest added time among its episodes with files.
+_Avoid_: creation time (when the server created the item or the file system created a file)
+
 **Recently added**:
-The Home shelf of items added most recently to one library.
+The Home shelf of Recently added cards for one library, newest added time first (ADR 0124).
+
+**Recently added card**:
+One entry on Recently added, identified by the movie or series item's id (ADR 0124).
+A movie card opens the movie.
+A series has at most one card.
+The card counts episodes with files whose added times fall in the 24 hours ending at the series' added time.
+The card opens the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:
 An optional highlight on Home drawn from items the selected Profile can see.

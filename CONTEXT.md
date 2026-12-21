@@ -742,10 +742,13 @@ _Avoid_: collection (a user-curated grouping), section
 
 **Added time**:
 When Streamarr counts an item as added to one library (ADR 0124).
+The first-scan period starts when a ServerAdmin adds the library and ends when a scan first finishes successfully.
 During the first-scan period, a new movie or episode takes the file's modified time.
 Later arrivals take the time the server found them.
-A file upgrade preserves the added time.
+A movie or episode keeps its added time while the item remains without files.
+Streamarr restores a known added time if the title regains a file in the same library within 24 hours of departure.
 A season or series takes the latest added time among its episodes with files.
+Without such episodes, the season or series has no added time.
 _Avoid_: creation time (when the server created the item or the file system created a file)
 
 **Recently added**:
@@ -753,9 +756,9 @@ The Home shelf of Recently added cards for one library, newest added time first 
 
 **Recently added card**:
 One entry on Recently added, identified by the movie or series item's id (ADR 0124).
-A movie card opens the movie.
-A series has at most one card.
-The card counts episodes with files whose added times fall in the 24 hours ending at the series' added time.
+A movie with a file has one card that opens the movie.
+A series has one card if at least one episode has a file.
+For a series, the card counts episodes with files whose added times fall in the 24 hours ending at the series' added time.
 The card opens the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:

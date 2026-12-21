@@ -842,6 +842,12 @@ A ServerAdmin's last-resort link from one file to one TMDB episode, for a file t
 A rename or a replacement of the file loses the link (ADR 0047).
 _Avoid_: numbering correction, fix match (moving an item to another catalog entry), pin
 
+**Combined episodes**:
+Regular episodes sharing one confirmed position in a section of the chosen episode ordering (ADR 0127).
+One parsed number reaches every member of the position.
+Each episode keeps its own identity.
+_Avoid_: parts (separate files of one episode), episode group (the whole ordering)
+
 **Numbering review**:
 A library's list of the series that Streamarr marked for a ServerAdmin to review, each with its reasons, such as a better-fitting episode ordering or a broken numbering correction (ADR 0047).
 The ServerAdmin triages each reason, for example by re-pointing or removing a broken numbering correction.

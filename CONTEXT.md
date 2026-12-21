@@ -746,10 +746,10 @@ The first-scan period starts when a ServerAdmin adds the library and ends when a
 A scan can succeed even if a file fails to match.
 During the first-scan period, a new movie or episode takes the earliest modified time across its versions, using discovery time for invalid or missing dates.
 After the period ends, a new title takes discovery time.
+Additional versions preserve every existing added time, including dates set during the first scan.
 Each scan or watcher attempt reads the application clock at file discovery.
 The attempt that creates the item or attaches the file supplies the discovery time, even if an earlier attempt saw the file.
 A newly catalogued episode has no added time until its first file arrives.
-Migration gives existing movies and episodes their row creation time, even episodes that never had a file.
 A retained movie or episode keeps its added time without files.
 A recognized return in the same library within 24 hours of departure, inclusive, restores that time.
 A later return takes discovery time.

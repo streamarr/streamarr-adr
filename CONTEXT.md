@@ -253,15 +253,16 @@ The logical span of one viewing of a media title, which survives replacement str
 _Avoid_: playback (ADR 0018's token and request surface), app session, stream session (one direct play or one HLS stream inside it)
 
 **Up next**:
-The media title that plays after the one playing now (ADR 0132).
+The media title that the player can offer after the one playing now (ADR 0132).
 For an episode, Up next is the first episode with a file after the last episode that the playing file covers, in the watch order.
-Up next ignores what the Profile has watched.
-The GraphQL field `PlaybackSession.upNext` returns Up next.
+Specials outside the watch order follow one another.
+Up next ignores what the Profile has watched, and is never another part of the version that is playing.
+The GraphQL field `PlaybackSession.upNext` returns Up next, and returns null when nothing follows.
 _Avoid_: next up, on deck, next episode (unqualified), current episode (where a Profile is in a series)
 
 **Autoplay**:
-Streamarr starts what is Up next without the viewer asking.
-Autoplay never crosses a missing episode or season (ADR 0132).
+Up next starts without a further action from the viewer.
+Autoplay never crosses a gap, which is an episode without a file or a jump in season numbers (ADR 0132).
 _Avoid_: Auto (a quality), auto-next, a browser's autoplay policy (the browser's own rule for starting video, always named in full)
 
 **Stream session**:
@@ -944,8 +945,9 @@ _Avoid_: numbering correction (changes which episodes files match), merging cata
 
 **Watch order**:
 The sequence in which a series' episodes play in one library (ADR 0132).
-The watch order is the series' chosen episode ordering, with its assigned seasons and with the specials that an episode group places between episodes.
+The watch order is the series' chosen episode ordering, with its assigned seasons and with the specials that an episode group places inside a season.
 Every other special is outside the watch order.
+An episode keeps its place in the watch order when it has no file.
 _Avoid_: episode ordering (the way TMDB arranges the episodes, which the watch order builds on), play order, queue
 
 **Numbering correction**:
@@ -987,8 +989,8 @@ _Avoid_: profile (unqualified), viewer state, user data (unqualified), edge (a c
 
 **Watched status**:
 Whether an item is watched, in progress or unwatched for a Profile.
-Only a counted resume position puts an item in progress.
-A season or series derives its watched status from its episodes.
+Only a counted resume position puts a movie or an episode in progress.
+A season or series derives its watched status from its episodes, and can be in progress without a resume position.
 The GraphQL field `selectedProfileState.watchState.watchStatus` returns the watched status, and the `watchStatus` filter selects items by the watched status.
 _Avoid_: watch status (in prose), played
 
@@ -1033,15 +1035,17 @@ _Avoid_: last played, last activity, recently watched
 **Current episode**:
 The episode that a Profile is on in a series (ADR 0132).
 Streamarr starts from the episode in the watch order that the Profile watched last.
-If that episode is in progress, that episode is the current episode.
-Otherwise the current episode is the first later episode with a file that the Profile has not watched.
-The Profile may not have started the current episode, and a series can have none.
+If that episode is in progress and has a file, that episode is the current episode.
+Otherwise the current episode is the first later episode with a file that the Profile has not watched, and an episode in progress counts as not watched.
+A Profile that never watched the series is on the first episode with a file.
+The Profile may not have started the current episode, the player may show a different episode, and a series can have no current episode.
 The GraphQL field `selectedProfileState.currentEpisode` on a series returns the current episode.
 _Avoid_: on deck, next up, next episode (unqualified), Up next (what plays after the episode playing now)
 
 **Continue Watching**:
-The per-Profile list of movies and episodes that have a counted resume position, ordered by last watched, newest first.
-Continue Watching does not yet list a series' current episode before the Profile starts that episode.
+The per-Profile list of what a Profile can continue, ordered by last watched, newest first.
+A series that the Profile has started has one entry in each library, its current episode, even before the Profile starts that episode (ADR 0132).
+A movie, or a special outside the watch order, has an entry while it has a counted resume position.
 _Avoid_: on deck, next up, Up next (what plays after the episode playing now), recently watched, resume list
 
 ### Client recovery

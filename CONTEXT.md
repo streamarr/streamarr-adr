@@ -12,6 +12,30 @@ An Account authenticates and makes every request, and a Profile never does.
 Every Account is a member of exactly one Household and has exactly one Personal Profile.
 _Avoid_: user (unqualified), Profile (the viewing identity that an Account selects)
 
+**Password revision**:
+One Account password from the time the person sets the password until the next change or reset.
+Rehashing the same password leaves the revision unchanged.
+Attempts against one revision never count against the next (ADR 0030).
+
+**Account recovery**:
+Replacing the password without a signed-in session by redeeming a saved recovery code or a password reset code issued by a ServerAdmin.
+The person still signs in with the new password and every required factor (ADR 0123).
+
+**Saved recovery code**:
+A single-use secret that a person saves offline to recover an Account without another ServerAdmin.
+An Account can have only one valid saved recovery code at a time.
+The server returns each code once and replaces the code after use (ADR 0123).
+_Avoid_: recovery code (unqualified), password reset code (a ServerAdmin issues that code separately), pairing code
+
+**Protected password check**:
+The single check of the new password that the server reserves briefly for the client that completed Account recovery.
+Public login attempts cannot consume or delay the protected password check (ADR 0123).
+
+**Login proof**:
+The short-lived secret that the recovering client presents once at sign-in to claim the protected password check.
+The login proof applies only to that recovery transaction, Account and password revision (ADR 0123).
+_Avoid_: authorization (a decision about what an Account may do), session token
+
 **Household**:
 A private boundary for administration, catalog and local policy.
 Every Account is a member of exactly one Household, and every Profile belongs to exactly one Household.

@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="./docs/assets/streamarr-logo.svg" width="425" alt="Streamarr logo">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/streamarr-lockup-on-dark.svg">
+    <img src="./docs/assets/streamarr-lockup-on-light.svg" width="425" alt="Streamarr logo">
+  </picture>
 </p>
 
 # Streamarr Architecture Decisions

@@ -8,7 +8,6 @@ const WORD_LIMIT = 1000;
 const MAX_DIAGRAMS = 2;
 const SECTIONS = ['Status', 'Context', 'Decision', 'Consequences', 'Rejected Alternatives', 'References'];
 const REQUIRED_SECTIONS = SECTIONS.slice(0, 4);
-const SKIP_LIST = 'scripts/adr-lint-skip.txt';
 const ADR_NAME = /^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.adoc$/;
 const STATUS = /^(?:Proposed|Accepted|Superseded by (?:link|xref):(\d{4})-[a-z0-9-]+\.adoc\[ADR (\d{4})\]\.?)$/;
 const EXTERNAL = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
@@ -56,10 +55,6 @@ Rules:
   render     Asciidoctor.js renders the ADR without a warning or an error.
   forbidden  include::, ifdef/ifndef/ifeval/endif, ++++ blocks, pass:[] and +++
              fail outright.
-  skip       ${SKIP_LIST} lists ADRs not yet rewritten. A listed ADR skips the
-             per-ADR rules but still counts for numbering and catalog. A listed
-             path that does not exist fails. A listed ADR that passes every rule
-             fails, so that the list shrinks. Never add an ADR to make a PR pass.
 
 Options:
   --root <dir>  The repository to check. Defaults to this script's repository.
@@ -284,15 +279,6 @@ function checkMarkdown(root, adrPaths, report) {
   }
 }
 
-function readSkipList(root) {
-  const file = join(root, SKIP_LIST);
-  if (!existsSync(file)) return [];
-  return readFileSync(file, 'utf8')
-    .split('\n')
-    .map((text, index) => ({ path: text.replace(/#.*/, '').trim(), line: index + 1 }))
-    .filter((entry) => entry.path !== '');
-}
-
 function lint(root) {
   const adrDirectory = join(root, 'adr');
   if (!existsSync(adrDirectory)) throw new UsageError(`${adrDirectory} does not exist`);
@@ -302,30 +288,19 @@ function lint(root) {
     .map((name) => `adr/${name}`);
   const violations = [];
   const report = (path, line, rule, message) => violations.push({ path, line, rule, message });
-  const skipList = readSkipList(root);
-  const skipped = new Set(skipList.map((entry) => entry.path));
-  for (const { path, line } of skipList) {
-    if (!adrPaths.includes(path)) report(SKIP_LIST, line, 'skip', `${path} is not an ADR in adr/`);
-  }
 
   const numbers = new Map();
   for (const path of adrPaths) {
     const adr = render(join(root, path));
     const number = checkNumbering(path, adr, report);
     if (number) numbers.set(number, [...(numbers.get(number) ?? []), path]);
-    const own = [];
     const context = {
       adr,
       adrDirectory,
       titleLine: adr.source.findIndex((line) => line.startsWith('= ')) + 1 || undefined,
-      report: (line, rule, message) => own.push({ path, line, rule, message }),
+      report: (line, rule, message) => report(path, line, rule, message),
     };
     for (const check of ADR_RULES) check(context);
-    if (!skipped.has(path)) violations.push(...own);
-    else if (own.length === 0) {
-      const line = skipList.find((entry) => entry.path === path).line;
-      report(SKIP_LIST, line, 'skip', `${path} passes every rule; remove it from the skip list`);
-    }
   }
   for (const [number, paths] of numbers) {
     if (paths.length > 1) {

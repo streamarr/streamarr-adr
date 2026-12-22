@@ -34,4 +34,3 @@ This repository holds Streamarr's architecture decisions (`adr/`) and the shared
 - Run `npm ci` once, then `node --test` and `node scripts/lint-adrs.mjs`. CI runs both on every pull request.
 - The lint checks each ADR's words, sections, Status, diagrams, number, catalog entry, links, rendering and forbidden constructs. It also checks links from README.md and CONTEXT.md into `adr/`. `--help` lists the rules.
 - The lint catches honest mistakes by agents acting in good faith. A human reviews every pull request. Deliberate disguise, such as HTML entities, raw HTML, attribute tricks or moving text to dodge the count, is out of scope. Rare constructs that are hard to check fail outright.
-- `scripts/adr-lint-skip.txt` lists ADRs not yet rewritten to these rules. The lint skips the per-ADR rules for a listed ADR. Rewriting an ADR removes it from the list. The lint fails when a listed ADR passes every rule. Never add an ADR to the list to make a pull request pass.

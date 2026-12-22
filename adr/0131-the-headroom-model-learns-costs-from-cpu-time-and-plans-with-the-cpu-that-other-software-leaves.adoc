@@ -1,0 +1,86 @@
+= ADR 0131: The Headroom Model Learns Costs from CPU Time and Plans with the CPU That Other Software Leaves
+
+== Status
+
+Proposed
+
+== Context
+
+link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] predicts how fast each encode on a worker runs.
+The prediction needs the cost of each encode and the CPU that the encodes share.
+
+A cost that comes from an encode's production speed depends on everything else that ran on the host.
+Encodes of other server instances and unrelated software then distort the cost, while the predictions still look accurate.
+
+The Helm chart sets a CPU request and no CPU limit, so that a worker can use idle cores.
+A CPU request guides scheduling and weighs containers against each other.
+It promises no CPU for the length of a media segment.
+
+== Decision
+
+=== The cost of an encode is its own CPU time
+
+The worker measures the CPU time that each encode's FFmpeg processes use.
+The server fits ADR 0044's constants from that CPU time.
+Each cost covers several media segments in a row, because FFmpeg works ahead and a single media segment does not show its own cost.
+The fit needs no share of the cores, no other encode and no knowledge of other software.
+
+The model's margin and its validation compare production speeds.
+The server makes each forecast before it receives the matching measurement, and then compares the two.
+
+=== The model plans with the CPU that other software leaves
+
+A worker's spare CPU is the smaller of two amounts: the idle CPU on the CPUs that the worker may use, and the unused part of its CPU quota.
+A worker's available CPU is its spare CPU plus the CPU that its own video encodes use.
+Everything else counts as other software, including a second worker and the worker's own probes.
+The worker measures both at a regular interval and sends them with the load report (link:0130-the-worker-makes-extra-variants-give-way-and-reports-its-load-to-every-server-instance.adoc[ADR 0130]).
+
+A worker that cannot measure the idle CPU says so, and the server plans with the CPU limit.
+Such a plan can be too high.
+Extra variants then give way, and a measured shortfall overrides the plan (ADR 0130).
+
+A changed CPU limit counts as a changed worker, and the server looks for the calibration of the new limit.
+
+=== GPUs
+
+The benchmark measures the engine load of hardware encodes and decodes, when no other load shows just before and just after.
+The server never learns a cost from the GPU's total load during playback, because a total does not say who caused it.
+
+A GPU is full when its engines have no room for one more encode at the speed floor, beside the encodes that players need and other software's load.
+The worker reads other software's load from the GPU's total load while the worker itself does not use the GPU, and that reading expires.
+A GPU with a measured shortfall is full too.
+These rules need no validated prediction.
+
+The worker reserves GPU memory for each job attempt before the job attempt starts.
+Without readings of the GPU, only a measured shortfall counts a hardware encoder as full.
+
+NVIDIA GPUs come first, and a worker uses one GPU.
+
+Explicitly deferred:
+
+* The load and the memory of Intel, AMD and Apple GPUs.
+* Several GPUs on one worker.
+
+== Consequences
+
+* A library scan, PostgreSQL or a second worker lowers a worker's headroom without a setting, wherever the worker can measure the idle CPU.
+* A ServerAdmin can still keep CPU free for other software with a CPU limit.
+* The model assumes equal parts of the available CPU, although the operating system can divide the CPU differently.
+An encode's CPU time also changes beside other work, most on a CPU that runs two threads on each core.
+The margin covers only the differences that earlier forecasts have shown.
+* When other software starts to use a GPU during playback, the server learns of it from a shortfall.
+* The server can count the same idle CPU for two workers on one host.
+The Helm chart avoids this with one worker on each node (link:0033-transcode-worker-is-a-separate-service.adoc[ADR 0033]).
+
+== Rejected Alternatives
+
+* The CPU request as a guaranteed amount — Kubernetes makes no such promise.
+* A CPU limit in the Helm chart — idle cores stay unused.
+* CPU pressure — pressure shows that processes wait, not how much CPU is left.
+* The GPU load of each process — the driver divided the load of equal encodes unequally.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/499[streamarr/streamarr-server#499]
+* https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/[Kubernetes: Resource Management for Pods and Containers]
+* https://docs.nvidia.com/deploy/nvml-api/[NVIDIA Management Library]

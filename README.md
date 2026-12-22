@@ -153,6 +153,7 @@ None at present.
 - [ADR 0122: PostgreSQL and db-scheduler Keep Durable Work, and NATS Only Tells Server Instances When to Check](adr/0122-postgresql-and-db-scheduler-keep-durable-work-and-nats-only-tells-server-instances-when-to-check.adoc)
 - [ADR 0123: Verified Account Recovery Reserves One Check of the New Password](adr/0123-verified-account-recovery-reserves-one-check-of-the-new-password.adoc)
 - [ADR 0124: The Server Groups Recently Added Media by Movie or Series](adr/0124-the-server-groups-recently-added-media-by-movie-or-series.adoc)
+- [ADR 0125: A Dedicated Web Container Serves Streamarr-web on the Same Origin as the API](adr/0125-a-dedicated-web-container-serves-streamarr-web-on-the-same-origin-as-the-api.adoc)
 
 ## Domain language
 

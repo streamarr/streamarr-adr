@@ -162,26 +162,3 @@ describe('forbidden', () => {
     assert.deepEqual(rules(repo({ 'adr/0001-a-decision.adoc': adr('0001', { extra: '\n// include::x.adoc[]\n' }) })), []);
   });
 });
-
-describe('the skip list', () => {
-  const failing = adr('0001', { status: 'Accepted\n\nNOTE: Amended.' });
-
-  test('skips the per-ADR rules for a listed ADR', () => {
-    const files = { 'adr/0001-a-decision.adoc': failing, 'scripts/adr-lint-skip.txt': '# Not yet rewritten.\nadr/0001-a-decision.adoc\n' };
-    assert.deepEqual(lint(repo(files)).status, 0);
-  });
-
-  test('still checks the catalog for a listed ADR', () => {
-    const files = { 'adr/0001-a-decision.adoc': failing, 'README.md': '# ADRs\n', 'scripts/adr-lint-skip.txt': 'adr/0001-a-decision.adoc\n' };
-    assert.deepEqual(rules(repo(files)), ['catalog']);
-  });
-
-  test('fails a listed ADR that passes every rule', () => {
-    const { lines } = lint(repo({ 'scripts/adr-lint-skip.txt': '# Header.\nadr/0001-a-decision.adoc\n' }));
-    assert.deepEqual(lines, ['scripts/adr-lint-skip.txt:2: skip: adr/0001-a-decision.adoc passes every rule; remove it from the skip list']);
-  });
-
-  test('fails a listed path that does not exist', () => {
-    assert.deepEqual(rules(repo({ 'scripts/adr-lint-skip.txt': 'adr/0009-gone.adoc\n' })), ['skip']);
-  });
-});

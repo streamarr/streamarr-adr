@@ -23,7 +23,7 @@ Install the pinned lint tools once with `npm ci`. CI runs the same checks on eve
 - `node --test` runs the lint's tests.
 - `node scripts/lint-adrs.mjs` checks every ADR. `--help` lists the rules.
 
-An ADR has at most 1,000 words, counted as a reader sees them in the rendered ADR. [AGENTS.md](AGENTS.md) explains the skip list for ADRs not yet rewritten.
+An ADR has at most 1,000 words, counted as a reader sees them in the rendered ADR.
 
 ## Working Proposals
 

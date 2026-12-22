@@ -252,6 +252,11 @@ _Avoid_: target frame rate, frame rate (unqualified) for the encode's rate
 The logical span of one viewing of a media title, which survives replacement stream sessions and holds the format-failure history and the format-attempt budget.
 _Avoid_: playback (ADR 0018's token and request surface), app session, stream session (one direct play or one HLS stream inside it)
 
+**Playing episode**:
+The episode that plays in a playback session.
+During a replay, the playing episode can differ from the series' current episode (ADR 0132).
+_Avoid_: current episode (where a Profile is in a series), now playing
+
 **Up next**:
 The media title that the player can offer after the one playing now (ADR 0132).
 For an episode, Up next is the first episode with a file after the last episode that the playing file covers, in the watch order.
@@ -1041,13 +1046,13 @@ Otherwise the current episode is the first later episode with a file that the Pr
 A Profile that never watched an episode in the watch order is on the first one with a file.
 The Profile may not have started the current episode, the player may show a different episode, and a series can have no current episode.
 The GraphQL field `selectedProfileState.currentEpisode` on a series returns the current episode.
-_Avoid_: on deck, next up, next episode (unqualified), Up next (what plays after the episode playing now)
+_Avoid_: on deck, next up, next episode (unqualified), playing episode (the one in the player), Up next (what plays after the playing episode)
 
 **Continue Watching**:
 The per-Profile list of what a Profile can continue, ordered by last watched, newest first.
 In each library, a series that the Profile has started contributes its current episode, if any, even before the Profile starts that episode (ADR 0132).
 A movie, or a special outside the watch order, has an entry while it has a counted resume position.
-_Avoid_: on deck, next up, Up next (what plays after the episode playing now), recently watched, resume list
+_Avoid_: on deck, next up, Up next (what plays after the playing episode), recently watched, resume list
 
 ### Client recovery
 

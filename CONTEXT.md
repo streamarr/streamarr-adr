@@ -263,6 +263,7 @@ _Avoid_: next up, on deck, next episode (unqualified), current episode (where a 
 **Autoplay**:
 Up next starts without a further action from the viewer.
 Autoplay never crosses a gap, which is an episode without a file or a jump in season numbers (ADR 0132).
+A placed special counts in the season that holds it.
 _Avoid_: Auto (a quality), auto-next, a browser's autoplay policy (the browser's own rule for starting video, always named in full)
 
 **Stream session**:
@@ -1037,14 +1038,14 @@ The episode that a Profile is on in a series (ADR 0132).
 Streamarr starts from the episode in the watch order that the Profile watched last.
 If that episode is in progress and has a file, that episode is the current episode.
 Otherwise the current episode is the first later episode with a file that the Profile has not watched, and an episode in progress counts as not watched.
-A Profile that never watched the series is on the first episode with a file.
+A Profile that never watched an episode in the watch order is on the first one with a file.
 The Profile may not have started the current episode, the player may show a different episode, and a series can have no current episode.
 The GraphQL field `selectedProfileState.currentEpisode` on a series returns the current episode.
 _Avoid_: on deck, next up, next episode (unqualified), Up next (what plays after the episode playing now)
 
 **Continue Watching**:
 The per-Profile list of what a Profile can continue, ordered by last watched, newest first.
-A series that the Profile has started has one entry in each library, its current episode, even before the Profile starts that episode (ADR 0132).
+In each library, a series that the Profile has started contributes its current episode, if any, even before the Profile starts that episode (ADR 0132).
 A movie, or a special outside the watch order, has an entry while it has a counted resume position.
 _Avoid_: on deck, next up, Up next (what plays after the episode playing now), recently watched, resume list
 

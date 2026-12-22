@@ -250,11 +250,28 @@ _Avoid_: target frame rate, frame rate (unqualified) for the encode's rate
 
 **Playback session**:
 The logical span of one viewing of a media title, which survives replacement stream sessions and holds the format-failure history and the format-attempt budget.
-_Avoid_: playback (ADR 0018's token and request surface), app session, stream session (one server-side run inside it)
+_Avoid_: playback (ADR 0018's token and request surface), app session, stream session (one direct play or one HLS stream inside it)
+
+**Stream session**:
+One direct play of a media file, or one HLS stream with its variants and their job attempts, inside a playback session.
+The server keeps a stream session only in memory (ADR 0018), and can start the stream session again with the same identifier (ADR 0119).
+Each start creates a new stream session registration (ADR 0129).
+Choosing another audio rendition can keep the stream session.
+A track that needs a different stream starts another stream session.
+_Avoid_: playback session (which survives replacement stream sessions), session (unqualified), video stream (a stream inside a media file)
+
+**Stream session registration**:
+One start of a stream session on one server instance, for HLS or for direct play.
+Each registration has its own identifier, which the server never uses again (ADR 0129).
+Inside the server, every action that changes or ends a stream session names a registration, so an action from before a restart cannot change the restarted stream session.
+The registration ends when the stream session ends.
+The stream session can then start again at once, as another registration.
+The server keeps the registration only in memory, and clients and workers never see the registration.
+_Avoid_: Device registration (the durable record of a shared Device), worker registration (what a worker sends when its worker session opens, ADR 0069), stream session (which keeps its identifier when it starts again), run, generation
 
 **Signed decisions**:
 The record of a stream session's choices that the server signs when the stream session starts and puts in every stream URL.
-Signed decisions let any server instance that receives a stream request start the playback session and the stream session again, with the same identifiers, once the live authority check allows the request (ADR 0119).
+Signed decisions let any server instance that receives a stream request start both sessions again with their identifiers when live authority and ADR 0129 allow it (ADR 0119).
 A GraphQL request never starts the sessions again.
 Signed decisions grant no access, and every stream request still needs a playback token.
 _Avoid_: playback token (the token that grants playback), stream token, session state, resume token

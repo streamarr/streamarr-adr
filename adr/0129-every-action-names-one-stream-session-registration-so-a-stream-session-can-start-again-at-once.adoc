@@ -1,0 +1,83 @@
+= ADR 0129: Every Action Names One Stream Session Registration, So a Stream Session Can Start Again at Once
+
+== Status
+
+Accepted
+
+== Context
+
+Each server instance keeps its stream sessions only in memory (link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018]).
+A stream session can start again on the same server instance with the same identifier (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+Inside the server, segment requests, job attempts, track switches and sweeps name the stream session by that identifier.
+An action that began before the restart can therefore change the restarted stream session.
+For example, a late segment request can move the new job attempt, and a late track switch can end the restarted stream session.
+
+To limit such faults, the server reserves the identifier until the server has cleaned up the ended stream session.
+A stream request that arrives during this cleanup gets `404`.
+The player then starts a new playback session, although the server could start the earlier one again a moment later.
+
+== Decision
+
+=== Each start creates a new registration
+
+Each time a server instance starts a stream session, for HLS or for direct play, the server instance creates a stream session registration.
+In this ADR, "registration" means a stream session registration.
+Each registration has its own identifier, which the server never uses again.
+The server keeps registrations only in memory.
+When the stream session ends, its registration ends.
+A stream session has at most one current registration on a server instance: the registration that has not ended.
+
+=== Every action names a registration
+
+Inside the server, every action that changes or ends a stream session names a registration and never the stream session's identifier.
+Every read that decides such an action does the same.
+A list, a log line or a metric needs no registration.
+Segment requests, job attempts, uploads, track switches, sweeps and cleanups keep the registration that they started with.
+An action with several targets keeps one registration for each target.
+
+After a registration ends, the server starts no job attempt for the registration and makes no room on a worker for its requests.
+An action of an ended registration changes no later registration of the stream session.
+When a track switch starts a new stream session beside the earlier one, the new stream session can become the current format attempt only while its registration is current.
+If that registration ends while the earlier stream session still plays, the server refuses the track switch, and the earlier track plays on (link:0106-the-playback-session-names-a-format-change-and-the-client-shows-a-caution-symbol.adoc[ADR 0106]).
+
+Stream URLs, GraphQL requests and stored rows still name the stream session's identifier.
+Only the code that receives such an identifier turns the identifier into the current registration, and only once.
+Clients and workers never see a registration.
+
+=== A stream session can start again at once
+
+image::diagrams/0129-restart-during-cleanup.png["A timeline of one stream session with two registrations. First, the stream session ends, and registration 1 ends with it. During the cleanup of registration 1, its held request ends, its job attempt stops, and the server deletes its segments and refuses its late upload. A new stream request with the same stream URL arrives before the cleanup is done. Registration 2 starts at once. For registration 2, a job attempt starts, then the server stores the segment, and then the new request gets the segment. The cleanup of registration 1 changes nothing of registration 2."]
+
+Under ADR 0119's rules, the next stream request can start an ended stream session again, even during the cleanup of the ended registration.
+The cleanup stops the job attempts and deletes the segments of that registration only.
+
+While the server instance holds an open playback session with the request's playback session identifier, the server instance refuses the restart with `404`.
+When a sweep ends the stream session of a playback session's current format attempt, the server closes that playback session in the same step, before the cleanup starts.
+
+A client can stop the playback session while the stream session starts again.
+After the server creates the registration, the server checks for such a stop.
+If the client stopped the playback session, the server ends the new registration.
+
+== Consequences
+
+* A cleanup alone no longer causes a `404`.
+The returning viewer's player keeps its stream URL.
+* For a short time, two registrations of one stream session can use worker capacity and disk space.
+More can exist when a cleanup hangs and the stream session ends again.
+A new playback session has the same effect today, so this decision adds no limit.
+* When a worker is full because the ended registration's job attempt still runs, the first segment request after the restart can get a `503` (link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]).
+The player then tries again.
+* A stream request that arrives just before or after a client's stop can start the stream session again.
+A job attempt can then run for nobody until the server suspends the idle job attempt, and later ends the stream session (link:0090-an-idle-stream-session-keeps-its-segments-for-a-set-retention-and-a-short-disk-ends-the-longest-idle-first.adoc[ADR 0090]).
+* Most of the server's playback code must change to name registrations.
+
+== Rejected Alternatives
+
+* Name the registration only in segment requests, job attempts and uploads — a late track switch or format attempt could still end the restarted stream session.
+* Reserve the identifier until the cleanup is done — a returning viewer gets `404` or waits for the cleanup.
+* Give a restarted stream session a new identifier — the player's signed stream URLs name the earlier identifier (ADR 0119).
+* Keep everything about a stream session in one owner object — the decision about pauses reads every stream session (link:0099-the-server-names-producers-that-a-worker-pauses-or-holds-back.adoc[ADR 0099]), and a late action could still find the wrong owner by the identifier.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1320[streamarr/streamarr-server#1320]

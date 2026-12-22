@@ -157,6 +157,7 @@ None at present.
 - [ADR 0126: A ServerAdmin Can Present Seasons from Several Series Together](adr/0126-a-serveradmin-can-present-seasons-from-several-series-together.adoc)
 - [ADR 0127: One Confirmed Position Can Cover Several Episodes](adr/0127-one-confirmed-position-can-cover-several-episodes.adoc)
 - [ADR 0128: One Version of an Episode Can Span Several Files](adr/0128-one-version-of-an-episode-can-span-several-files.adoc)
+- [ADR 0129: Every Action Names One Stream Session Registration, So a Stream Session Can Start Again at Once](adr/0129-every-action-names-one-stream-session-registration-so-a-stream-session-can-start-again-at-once.adoc)
 
 ## Domain language
 

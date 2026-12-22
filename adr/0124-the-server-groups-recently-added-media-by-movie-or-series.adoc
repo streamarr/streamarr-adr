@@ -1,0 +1,143 @@
+= ADR 0124: The Server Groups Recently Added Media by Movie or Series
+
+== Status
+
+Proposed
+
+== Context
+
+Row creation times reflect scan order.
+An upgrade can give an old movie a new row.
+A new episode leaves the series' creation time unchanged.
+Viewers want to see what arrived together without one series filling Recently added.
+
+== Decision
+
+The `ADDED` sort and `Library.recentlyAdded` share each item's added time within a library (link:0039-catalog-entries-hold-metadata-edits-and-user-data.adoc[ADR 0039]).
+
+=== Movies and episodes
+
+The server stores a movie's or episode's added time when its first file arrives.
+A newly catalogued episode has null `addedAt` until then.
+“With files” means having at least one attached media file record.
+
+The first-scan period runs from library creation until a scan first succeeds (link:0027-library-operations-are-durable-jobs.adoc[ADR 0027]).
+Stops, failed scans and restarts leave the period open.
+A scan can succeed despite individual file failures.
+
+Scans and watcher reports follow the same rules (link:0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc[ADR 0121]).
+Each attempt reads the application clock at file discovery.
+Even on retry, the attempt that creates the item or attaches the file supplies discovery time.
+
+* During the first-scan period, new titles take the earliest modified time across versions.
+Discovery time replaces missing modified times, future times and times at or before 1970-01-01T00:00:00Z.
+* After the period ends, new titles take discovery time because copies can retain old timestamps.
+Additional versions preserve every existing added time, including dates set during the first scan.
+
+Rescans, refreshes, metadata edits, fix match and server upgrades preserve added time.
+So do replacements, moves and renames on the same item.
+
+=== When a media title returns
+
+A dated movie or episode departs on deletion or loss of its last file, whichever comes first.
+A retained item keeps its added time and departure time.
+After deletion, a temporary record holds both dates per library and provider id.
+Episodes use the series' provider id plus season and episode numbers.
+Deleted unmatched items leave no record and count as new.
+
+On return, the server consumes the departure record.
+Discovery within 24 hours of departure, inclusive, restores the added time.
+Later returns take discovery time.
+Even during the first-scan period, additional versions never lower either date.
+
+Scheduled cleanup purges temporary records older than 24 hours only after a scan succeeds.
+Until then, expired records distinguish late returns from new discoveries.
+Removing a library clears its records immediately.
+Adding the library again starts over.
+
+=== One node per movie or series
+
+`Movie`, `Episode`, `Season` and `Series` expose `addedAt` in the schema's usual time format.
+`createdOn` remains the audit field.
+A season or series takes the latest added time among its episodes with files, or null if none qualify.
+Episode changes update both stored times in the same transaction.
+
+`Library.recentlyAdded(first: Int, after: String)` returns a `RecentlyAddedConnection` under the same authority and visibility rules as `Library.items`.
+Each `RecentlyAddedEdge` has a nullable `RecentlyAddedMedia` node.
+The node takes its `id` and `addedAt` from the top-level item.
+The distinct type separates nodes from items in the normalized cache (link:0048-clients-keep-live-lists-in-their-normalized-cache.adoc[ADR 0048]).
+
+Only movies with files and series with at least one episode with files qualify.
+Each appears once.
+The server groups episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
+`target` uses the `RecentlyAddedTarget` union.
+
+[cols="3,1,2",options="header"]
+|===
+|Arrivals | `target` | `episodeCount`
+|One movie | `Movie` | `null`
+|One episode | `Episode` | 1
+|Several episodes in one season | `Season` | Size of the group
+|Episodes across seasons | `Series` | Size of the group
+|===
+
+image::diagrams/0124-recently-added-media.png["The RecentlyAddedMedia node keeps the series ID throughout. Two episodes arrive on Monday, so the node targets season one and counts two episodes. A season two episode exactly 24 hours after the first changes the target to the series and the count to three. A fourth episode arrives 28 hours later. The node now targets that episode and counts one. When that episode leaves, the node again targets the series and counts three episodes."]
+
+The connection uses `ADDED`, newest first.
+`ADDED` places nulls last in either direction.
+Ties, including nulls, sort by top-level sort title A to Z, then ascending id.
+A missing sort title counts as empty and comes first among ties.
+Each cursor carries the nullable time, sort title and id.
+Forward and backward pages, subscription edges and `orderKey` follow that order (link:0014-protocol-agnostic-pagination.adoc[ADR 0014]).
+
+=== Live updates
+
+After commit, `recentlyAddedMediaChanged(libraryId: ID!)` delivers a `RecentlyAddedMediaChange` with `libraryId` and the top-level `itemId`.
+`media` carries the current node and `edge` carries its query edge.
+
+* The server publishes arrivals, returns and changes to added time, target, count or edge.
+Sort title edits qualify when the edge changes.
+Unrelated edits do not.
+* When the newest group disappears, the server publishes the next available group under the same id.
+* If a retained item no longer qualifies, the server sends explicitly null `media` and `edge` without errors.
+Clients remove only list membership.
+Neither field errors nor null nodes on present edges signal removal.
+
+Only top-level deletion triggers `libraryItemRemoved`.
+That single receipt removes both item and node by id.
+An episode change also updates the series' `ADDED` edge in `libraryItemUpdated`.
+
+At opening and before each delivery, the server requires a selected Profile and `ViewProfileActivity` for that Profile (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
+NATS carries identifiers between server instances (link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120]).
+In-range arrivals grow the loaded list without a cap (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
+Only Continue Watching on Home has a cap (link:0046-home-continue-watching-keeps-a-cap-without-backfill-reads.adoc[ADR 0046]).
+
+=== Explicitly deferred
+
+* How dates follow files that change episodes under link:0047-numbering-corrections-follow-parsed-episode-numbers.adoc[ADR 0047] or link:0080-a-serveradmin-chooses-each-series-episode-ordering.adoc[ADR 0080].
+* Whether retained `MISSING` files count toward dates and list membership (link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038], https://github.com/streamarr/streamarr-server/issues/449[streamarr/streamarr-server#449]).
+* Which date survives when a fix match targets an existing item or departure record (ADR 0039, https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]).
+* Editing or importing added times, including from NFO files.
+* Client adoption, presentation and Content Ceiling filtering.
+* Restoring deleted unmatched items' dates through catalog entries.
+* Coalescing `recentlyAddedMediaChanged` events during scans.
+
+== Consequences
+
+* When a metadata outage delays matching, old files and upgraded titles can look new on retry.
+* Migration copies `created_on` for every movie and episode, even episodes that never had a file.
+Migration derives season and series times and marks existing libraries' first scans complete.
+Migrated fileless items lack a known departure and take discovery time on arrival.
+* The 24-hour rule covers upgrades without delaying removal under ADR 0038.
+* Renumbering during an absence risks restoring another episode's added time.
+* A scan can grow the loaded list to the whole library or overflow a slow subscriber's queue.
+Overflow ends the operation.
+The client resubscribes and revalidates.
+
+== Rejected Alternatives
+
+* Dating items by file creation time — network storage can omit or misreport creation time.
+
+== References
+
+* https://github.com/streamarr/streamarr-server/issues/1306[streamarr/streamarr-server#1306]

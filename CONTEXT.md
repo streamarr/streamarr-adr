@@ -12,6 +12,30 @@ An Account authenticates and makes every request, and a Profile never does.
 Every Account is a member of exactly one Household and has exactly one Personal Profile.
 _Avoid_: user (unqualified), Profile (the viewing identity that an Account selects)
 
+**Password revision**:
+One Account password from the time the person sets the password until the next change or reset.
+Rehashing the same password leaves the revision unchanged.
+Attempts against one revision never count against the next (ADR 0030).
+
+**Account recovery**:
+Replacing the password without a signed-in session by redeeming a saved recovery code or a password reset code issued by a ServerAdmin.
+The person still signs in with the new password and every required factor (ADR 0123).
+
+**Saved recovery code**:
+A single-use secret that a person saves offline to recover an Account without another ServerAdmin.
+An Account can have only one valid saved recovery code at a time.
+The server returns each code once and replaces the code after use (ADR 0123).
+_Avoid_: recovery code (unqualified), password reset code (a ServerAdmin issues that code separately), pairing code
+
+**Protected password check**:
+The single check of the new password that the server reserves briefly for the client that completed Account recovery.
+Public login attempts cannot consume or delay the protected password check (ADR 0123).
+
+**Login proof**:
+The short-lived secret that the recovering client presents once at sign-in to claim the protected password check.
+The login proof applies only to that recovery transaction, Account and password revision (ADR 0123).
+_Avoid_: authorization (a decision about what an Account may do), session token
+
 **Household**:
 A private boundary for administration, catalog and local policy.
 Every Account is a member of exactly one Household, and every Profile belongs to exactly one Household.
@@ -740,8 +764,34 @@ A set of folders the server scans, together with the items built from their file
 Removing a library deletes its items but leaves their catalog entries in place.
 _Avoid_: collection (a user-curated grouping), section
 
+**Added time**:
+When Streamarr counts an item as added to one library (ADR 0124).
+The first-scan period starts when a ServerAdmin adds the library and ends when a scan first finishes successfully.
+A scan can succeed even if a file fails to match.
+During the first-scan period, a new movie or episode takes the earliest modified time across its versions, using discovery time for invalid or missing dates.
+After the period ends, a new title takes discovery time.
+Additional versions preserve every existing added time, including dates set during the first scan.
+Each scan or watcher attempt reads the application clock at file discovery.
+The attempt that creates the item or attaches the file supplies the discovery time, even if an earlier attempt saw the file.
+A newly catalogued episode has no added time until its first file arrives.
+A retained movie or episode keeps its added time without files.
+A recognized return in the same library within 24 hours of departure, inclusive, restores that time.
+A later return takes discovery time.
+Additional versions never lower either return date.
+A season or series takes the latest added time among its episodes with files.
+Without such episodes, the season or series has no added time.
+_Avoid_: creation time (when the server created the item or the file system created a file)
+
 **Recently added**:
-The Home shelf of items added most recently to one library.
+The Home shelf for one library's recently added media, newest added time first (ADR 0124).
+
+**Recently added media**:
+A library's latest arrivals, grouped by movie or series (ADR 0124).
+`Library.recentlyAdded` returns one `RecentlyAddedMedia` node per movie with files and one per series with at least one episode with files.
+The node keeps the top-level item's id even when the target changes.
+For a movie, the target is the movie itself.
+For a series, the server counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
+The target is the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:
 An optional highlight on Home drawn from items the selected Profile can see.
@@ -841,6 +891,12 @@ A ServerAdmin chooses each series' episode ordering in each library, and Streama
 Under an episode group, each section that holds a regular episode is the library's season item, and specials stay in Specials with their TMDB default-order season 0 numbers.
 _Avoid_: display order, sort order, episode order (unqualified)
 
+**Season assignment**:
+A ServerAdmin's choice to present a whole source season under an available season number of another series in one library (ADR 0126).
+The primary series supplies the combined series' title, artwork and overview.
+The source series keeps its episode ordering, file matches and catalog entries.
+_Avoid_: numbering correction (changes which episodes files match), merging catalog entries
+
 **Numbering correction**:
 A ServerAdmin's rule that sends one parsed season to a TMDB season, or one parsed episode to a TMDB episode, for a series in one library.
 An episode correction attaches to a parsed season and episode number, a parsed air date or a parsed absolute episode number.
@@ -851,6 +907,12 @@ _Avoid_: metadata edit (a value on the catalog entry), override (reserved for ad
 A ServerAdmin's last-resort link from one file to one TMDB episode, for a file that its parsed episode numbers can't place.
 A rename or a replacement of the file loses the link (ADR 0047).
 _Avoid_: numbering correction, fix match (moving an item to another catalog entry), pin
+
+**Combined episodes**:
+Regular episodes sharing one confirmed position in a section of the chosen episode ordering (ADR 0127).
+One parsed number reaches every member of the position.
+Each episode keeps its own identity.
+_Avoid_: parts (separate files of one episode), episode group (the whole ordering)
 
 **Numbering review**:
 A library's list of the series that Streamarr marked for a ServerAdmin to review, each with its reasons, such as a better-fitting episode ordering or a broken numbering correction (ADR 0047).
@@ -901,7 +963,7 @@ _Avoid_: completed attempt (a job attempt that completes), play, view
 **Manual mark**:
 A `markWatched` or `markUnwatched` that a Profile applies to an item.
 A manual mark records that item as the mark's source, and records the item's media file only when the item holds exactly one media file (ADR 0079).
-A manual mark on a season or series applies to each episode.
+A manual mark on a season or series applies to each episode visible under it for the selected Profile, including assigned seasons under ADR 0126.
 `markUnwatched` also clears the resume positions that the mark covers.
 _Avoid_: toggle, override (reserved for administrative overrides in ADR 0024)
 
@@ -937,6 +999,11 @@ Docker Compose runs one server instance, and Kubernetes runs several server inst
 A server instance keeps the playback sessions and stream sessions that it handles in its own memory.
 Each worker opens one worker session per server instance (ADR 0069).
 _Avoid_: replica (ADR 0018's earlier word), node (a Kubernetes machine), pod (where Kubernetes runs a server instance), server (where one process is meant), cluster member
+
+**Web container**:
+The service that serves the built Streamarr-web client and its Content Security Policy (ADR 0125).
+In Docker Compose the web container also forwards API requests to the server instance.
+On Kubernetes the Istio ingress gateway routes API requests directly to the server instances.
 
 **Library watcher**:
 The separate Rust service that watches every library folder and reports each changed or deleted path to the server through JetStream (ADR 0121).

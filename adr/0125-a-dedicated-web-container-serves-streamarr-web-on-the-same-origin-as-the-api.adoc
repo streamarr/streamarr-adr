@@ -1,0 +1,103 @@
+= ADR 0125: A Dedicated Web Container Serves Streamarr-web on the Same Origin as the API
+
+== Status
+
+Proposed
+
+== Context
+
+A ServerAdmin opens Streamarr-web to set up the first Account and administer the server (link:0083-administration-stays-in-streamarr-web.adoc[ADR 0083]).
+The Docker Compose file and the Helm chart start the API without serving Streamarr-web.
+Today a ServerAdmin must arrange a web host separately.
+
+link:0068-each-client-carries-session-tokens-the-way-it-can-protect-them.adoc[ADR 0068] requires the web client and API to share an origin and requires a Content Security Policy.
+The web build determines which resources the client needs.
+The host that sends the HTML and worker scripts must send the policy with those responses.
+An HTML declaration alone cannot prevent another site from framing the app or set the policy inside a worker loaded from a separate file.
+
+Docker Compose runs one server instance.
+On Kubernetes the Istio ingress gateway chooses a server instance for each playback session (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+Adding the web client must preserve that choice.
+
+== Decision
+
+Docker Compose and the Helm chart include a dedicated web container by default.
+Viewers and ServerAdmins open one HTTPS address for Streamarr.
+The browser uses the same scheme, host and port for the page, API calls and media.
+Subscriptions use a secure WebSocket on the same host and port.
+Each deployment gives every server instance this public HTTPS address as its canonical base URL.
+The server uses that URL to advertise the device pairing page (link:0021-device-pairing-over-streamarr-transport.adoc[ADR 0021]) and to recognize the browser's origin when a subscription opens.
+
+image::diagrams/0125-web-routing.png[In Docker Compose the web container serves pages and forwards API requests to one server instance. On Kubernetes the Istio ingress gateway routes web requests to the same web image and API requests directly to the server instances. The gateway uses the playback session identifier for stream requests and playback GraphQL requests over HTTP.]
+
+=== The web release owns the page and its policy
+
+Streamarr-web publishes a versioned image that contains Caddy, the built client and the policy from that build.
+Both deployments select the same tested image for a given release.
+The web container sends the policy as an HTTP response header on web resources, including worker scripts and pages opened directly.
+Updating or rolling back the image changes the client and the policy together.
+The ServerAdmin never has to copy a policy into a proxy configuration.
+
+A viewer who opens a device pairing link directly receives the application page.
+The client asks the viewer to sign in if needed and then opens the pairing screen.
+Requests for missing scripts and failed API requests keep their error responses.
+The web container never substitutes the application page for those responses.
+
+=== Docker Compose uses Caddy as the public entry point
+
+Caddy terminates HTTPS by default with a certificate the ServerAdmin supplies.
+A ServerAdmin who already runs a reverse proxy can terminate HTTPS there and forward requests to Caddy over a private connection.
+Caddy serves the web client and forwards API requests to the single server instance.
+Compose keeps the server instance's HTTP port on the internal network by default.
+
+=== Kubernetes uses Istio for ingress and Caddy for static files
+
+The Istio ingress gateway terminates HTTPS for the public host using the ServerAdmin's TLS certificate.
+The gateway sends page and asset requests to the web container over HTTP inside the cluster.
+Caddy runs in the web container as a static file server.
+Caddy serves the web client and sends the Content Security Policy from the same build.
+
+The gateway routes API calls, WebSocket subscriptions and media streams directly to the server instances.
+These requests bypass Caddy.
+The gateway keeps the ring hash on the playback session identifier for stream requests and playback GraphQL requests over HTTP.
+
+=== Both deployments preserve the server's public endpoints
+
+The server keeps serving its token verification keys (link:0002-graphql-over-rest.adoc[ADR 0002]) and public health checks.
+Other management endpoints stay private.
+Both deployments pass authentication and streaming requests without redirects or path changes.
+Both pass WebSocket upgrades for subscriptions (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
+The server still authenticates requests and checks authority.
+Streamarr keeps cross-origin access disabled.
+
+== Consequences
+
+* A ServerAdmin can use the browser client without building JavaScript or running a development server.
+* A web release can update the client without rebuilding the server image.
+The deployment must select a web image that works with the deployed API.
+An open tab may need a reload if a new release removes a script the tab still needs.
+* The ServerAdmin supplies a public address and arranges a trusted certificate.
+Existing Compose clients that use the server's HTTP port must move to the HTTPS address.
+* Each installation runs another service.
+In Compose a web container restart can interrupt API connections through Caddy.
+On Kubernetes the gateway can keep serving the API while the web container restarts.
+* Both deployments must keep their routes consistent when the server adds a public endpoint.
+* The supplied Caddy configuration keeps playback tokens out of logs.
+An operator's proxy or gateway may still log stream URLs, as ADR 0068 describes.
+
+== Rejected Alternatives
+
+* Bundle the client in the server image. Each web release would require a new server image.
+* Require an external web host. Every ServerAdmin would have to arrange same-origin routing and keep the policy current.
+* Forward Kubernetes API traffic through Caddy. An outage of the web container would also interrupt API access.
+
+== References
+
+* https://github.com/streamarr/streamarr-web/pull/311[Streamarr-web generates the policy with the production build]
+* https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors[MDN on preventing framing]
+* https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy#csp_in_workers[MDN on policies for workers]
+* https://caddyserver.com/docs/caddyfile/patterns#static-file-server[Caddy on serving static files]
+* https://caddyserver.com/docs/caddyfile/patterns#single-page-apps-spas[Caddy on routing single-page applications]
+* https://caddyserver.com/docs/caddyfile/patterns#caddy-proxying-to-another-caddy[Caddy on serving HTTP behind a proxy that terminates TLS]
+* https://caddyserver.com/docs/caddyfile/directives/header[Caddy on setting response headers]
+* https://istio.io/latest/docs/reference/config/networking/virtual-service/[Istio HTTP routing]

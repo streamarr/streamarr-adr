@@ -764,8 +764,34 @@ A set of folders the server scans, together with the items built from their file
 Removing a library deletes its items but leaves their catalog entries in place.
 _Avoid_: collection (a user-curated grouping), section
 
+**Added time**:
+When Streamarr counts an item as added to one library (ADR 0124).
+The first-scan period starts when a ServerAdmin adds the library and ends when a scan first finishes successfully.
+A scan can succeed even if a file fails to match.
+During the first-scan period, a new movie or episode takes the earliest modified time across its versions, using discovery time for invalid or missing dates.
+After the period ends, a new title takes discovery time.
+Additional versions preserve every existing added time, including dates set during the first scan.
+Each scan or watcher attempt reads the application clock at file discovery.
+The attempt that creates the item or attaches the file supplies the discovery time, even if an earlier attempt saw the file.
+A newly catalogued episode has no added time until its first file arrives.
+A retained movie or episode keeps its added time without files.
+A recognized return in the same library within 24 hours of departure, inclusive, restores that time.
+A later return takes discovery time.
+Additional versions never lower either return date.
+A season or series takes the latest added time among its episodes with files.
+Without such episodes, the season or series has no added time.
+_Avoid_: creation time (when the server created the item or the file system created a file)
+
 **Recently added**:
-The Home shelf of items added most recently to one library.
+The Home shelf for one library's recently added media, newest added time first (ADR 0124).
+
+**Recently added media**:
+A library's latest arrivals, grouped by movie or series (ADR 0124).
+`Library.recentlyAdded` returns one `RecentlyAddedMedia` node per movie with files and one per series with at least one episode with files.
+The node keeps the top-level item's id even when the target changes.
+For a movie, the target is the movie itself.
+For a series, the server counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
+The target is the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:
 An optional highlight on Home drawn from items the selected Profile can see.

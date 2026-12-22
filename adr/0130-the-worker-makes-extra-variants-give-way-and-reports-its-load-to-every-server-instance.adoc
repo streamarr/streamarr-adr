@@ -1,0 +1,99 @@
+= ADR 0130: The Worker Makes Extra Variants Give Way, and Reports Its Load to Every Server Instance
+
+== Status
+
+Proposed
+
+== Context
+
+link:0044-encoder-headroom-and-the-preset-scale.adoc[ADR 0044] starts extra variants, so that a quality switch finds its segments ready.
+An extra variant must give way to every video encode that a player needs.
+
+Several server instances share each worker (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+Without a report from the worker, each server instance knows only the job attempts that it dispatched (link:0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc[ADR 0069]).
+Two server instances can start encodes on one worker at the same moment.
+Other software on the worker's host can take the CPU without notice.
+A server instance learns of either change only after encodes have slowed down.
+
+The worker sees every encode that it runs and measures each production speed.
+
+== Decision
+
+=== The server plans, and the worker protects
+
+The server chooses the worker, the encoder backend and the preset of each encode, and decides when to try an extra variant.
+The worker makes extra variants give way, by itself and at once.
+The worker uses only what it runs and measures, never a prediction.
+The headroom model stays in the server.
+
+=== Extra variants give way
+
+The server tells the worker which job attempts run extra variants, at the start and whenever that changes.
+Every other video encode is one that a player needs.
+
+The worker pauses all extra variants when it accepts an encode that a player needs.
+The worker also pauses them as soon as such an encode takes too long for its current media segment to keep the speed floor.
+The worker pauses with the mechanism of link:0099-the-server-names-producers-that-a-worker-pauses-or-holds-back.adoc[ADR 0099].
+A worker that cannot pause stops the extra variants instead.
+
+Starting, resuming or keeping an extra variant adds extra work.
+The worker adds extra work in single steps, and only after every running encode that a player needs has kept the speed floor since the previous step.
+After each slow media segment, the worker waits longer before the next step.
+The worker stops an extra variant that stays paused too long.
+
+A pause frees computing time only.
+Before the worker refuses a job attempt that a player needs, it stops the extra variants that hold the missing memory, GPU memory or GPU encode session.
+The worker keeps the freed room for that job attempt.
+A stream copy that a player needs gets room in the same way.
+
+=== Refusals and failures stay with the extra variant
+
+The worker can refuse an extra variant and say how long the server instance must wait.
+A refused, stopped or failed extra variant ends alone.
+The server counts it neither toward recovery nor as a failure of the stream session.
+
+When a player needs an extra variant, every pause of that variant ends.
+When the worker has already stopped the variant, the server starts it on demand.
+
+Extra variants upload within separate limits, so other uploads never wait for them.
+
+=== The load report
+
+Each worker sends its load report on every worker session, once the server instance accepts the session, after each change and at a regular interval.
+The load report lists every job attempt on the worker, whichever server instance dispatched it.
+The load report also gives the CPU that is left and the load of the GPU (link:0131-the-headroom-model-learns-costs-from-cpu-time-and-plans-with-the-cpu-that-other-software-leaves.adoc[ADR 0131]).
+The load report says when the worker measures a shortfall: an encode that a player needs runs below the speed floor while no extra variant runs.
+The newest load report replaces every older one.
+
+The worker also sends each encode's measurements on every worker session.
+Every server instance can therefore plan with the whole load and learn from every encode.
+No playback waits for either message, and a slow worker session can miss some.
+
+Neither message names a source, a stream session, an Account or a Profile.
+Neither message grants a right over a job attempt.
+Each server instance still commands only its own job attempts.
+
+== Consequences
+
+* A wrong or late plan costs an extra variant its place.
+* An extra variant can still slow another encode for a few seconds, until the worker notices.
+* Extra variants need no validated headroom model.
+* Server instances with different plans or different models can share a worker during a rolling update.
+* Server instances never have to agree on which extra variant stops.
+* Two server instances can choose the same idle worker at the same moment.
+Both encodes run there.
+* On a busy worker, an extra variant can run for a short time only and waste that work.
+* When no extra variant is left to pause, the encodes that players need can still run below the speed floor, or even below real time (ADR 0044).
+
+== Rejected Alternatives
+
+* The server instances stop extra variants — each stop waits for a report, a command and an exit, and the server instances must agree on one order.
+* The headroom model in the worker — the server predicts before it chooses a worker, so both repositories would need the model.
+* Lowest CPU priority for extra variants — the worker cannot raise the priority again when a player needs the variant, and CPU priority does nothing on a GPU.
+* Load shared over NATS — playback decisions would depend on NATS, against link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120].
+* One server instance decides for each worker — a failover would have to move that role while encodes slow down.
+
+== References
+
+* link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]
+* https://github.com/streamarr/streamarr-server/issues/499[streamarr/streamarr-server#499]

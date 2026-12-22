@@ -10,7 +10,6 @@ link:0018-live-playback-authority-and-outbound-workers.adoc[ADR 0018] left the w
 link:0019-recoverable-jit-hls-segment-delivery.adoc[ADR 0019] starts each variant on demand.
 Free job slots say nothing about how fast each job runs.
 Several software encodes at once slowed the largest variant to about real time.
-The server advertises each encoded variant's `BANDWIDTH` as 1.2 × its `AVERAGE-BANDWIDTH`, so hls.js switches down below about 1.35× real time.
 
 == Decision
 
@@ -21,49 +20,48 @@ The decode constant depends on whether the job attempt decodes in hardware or in
 A tone-mapping constant × the source pixel rate adds to the cost when the job attempt tone-maps or reshapes Dolby Vision into PQ.
 A worker's CPU limit is the smaller of the CPU counts that its CPU affinity and its CPU quota allow.
 The worker reports its CPU limit, hardware and FFmpeg build when it registers.
-Each job attempt that encodes video gets an equal part of the worker's CPU limit, but never more cores than it uses alone.
+Each job attempt that encodes video gets an equal part of the CPU that other software leaves (link:0131-the-headroom-model-learns-costs-from-cpu-time-and-plans-with-the-cpu-that-other-software-leaves.adoc[ADR 0131]), but never more cores than it uses alone.
 The model predicts each running variant's production speed as its part divided by its cost.
 Each term counts against the cores or the shared GPU engine that runs its stage, and a full engine counts as a full hardware encoder backend.
 GPU memory is a hard limit.
 GPU decoding never silently switches to software.
 
-image::diagrams/0044-headroom-against-the-speed-floor.png["Three job attempts share a worker's CPU limit in equal parts; each predicted speed stays above the speed floor, and an extra variant that would fall below the floor does not start"]
+image::diagrams/0044-headroom-against-the-speed-floor.png["Three job attempts share a worker's available CPU in equal parts; each predicted speed stays above the speed floor, and the model rules out an extra variant that would fall below the floor"]
 
-Every running variant must keep the speed floor.
-At the stream session's segment length, the speed floor is the larger of 1.35× real time and the lowest production speed that meets every Apple player's deadline for a seek's first media segment.
-At 3 s segments, the speed floor is about 2.10×, the floor of Safari's native player.
-A stream session with merged-slot segments uses its 3 s slot length.
+Streamarr keeps every requested variant at the speed floor while the worker can carry it.
+The speed floor is the larger of 1.35× real time and the lowest production speed that meets every Apple player's deadline for a seek's first media segment at 3 s segments.
+The speed floor is about 2.10×, the floor of Safari's native player.
+Longer segments need less speed, and Streamarr keeps the same speed floor for them.
 
-The worker reports each media segment's production time with the segment's upload (link:0032-media-file-probe-results-are-persisted.adoc[ADR 0032]).
-The server fits each worker's constants from those measurements continuously while stream sessions play.
+The worker reports the CPU time and, where the worker can measure it, the production time of its encodes to every server instance (link:0130-the-worker-makes-extra-variants-give-way-and-reports-its-load-to-every-server-instance.adoc[ADR 0130]).
+The server fits each worker's constants from the CPU times continuously while stream sessions play.
 The server keeps the last calibration for each combination of hardware, CPU limit and FFmpeg build, never by worker identifier.
-A worker that matches a kept calibration takes jobs at once.
-Any other worker first runs a benchmark of bounded duration.
-The benchmark also records the peak memory of its FFmpeg processes for the native-memory reservation of link:0037-worker-delivers-fmp4-segments-from-ffmpeg-stdout.adoc[ADR 0037].
+Every worker takes jobs at once.
+A worker without a kept calibration also runs a benchmark of bounded duration while idle.
+A job attempt or a playback probe interrupts the benchmark.
 A ServerAdmin can see and rerun each worker's last benchmark.
 
-The model decides only once live predictions validate the encode configurations of the running variants and of the variant concerned.
+The model decides only once live predictions validate the encode configurations of the variant concerned and of the running variants that a player needs.
 An encode configuration is one encoder and preset, one decoder on one decode backend, and one tone-mapping chain.
 A preset may share the validation of its encoder's Automatic preset.
-Otherwise, ADR 0019's on-demand rules apply, and Automatic keeps its fixed presets (link:0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc[ADR 0098]).
+Otherwise, Automatic keeps its fixed presets (link:0098-one-server-wide-preset-setting-fixes-each-variants-preset.adoc[ADR 0098]), except during a measured shortfall.
+The server then prefers workers without a shortfall, then those with the fewest pending starts, then the one with the most CPU to spare.
 Every decision that depends on the model keeps a margin above the speed floor.
 The margin is the largest overprediction among the encode configurations involved.
 
-An extra variant is a variant that the headroom model alone allows to run.
-The server starts extra variants only while the model predicts that every running variant on the worker, in every stream session, stays at or above the speed floor.
+An extra variant is a running variant that no player needs yet (link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]).
+The worker makes extra variants give way (link:0130-the-worker-makes-extra-variants-give-way-and-reports-its-load-to-every-server-instance.adoc[ADR 0130]), so extra variants start without the model's validation.
+Once validated, the model also rules out extra variants that would have to give way.
 Extra variants start nearest the requested variant first, the variant below before the variant above.
-An extra variant is exempt from ADR 0019's stop of the other video variants after a media-segment request.
-A variant that the player leaves keeps running as an extra variant.
-Each server instance stops its own extra variants when headroom runs out.
-The model never runs a lower variant beside a copy in Auto as an extra variant (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050]).
+The server never runs a lower variant beside a copy in Auto as an extra variant (link:0050-viewer-limits-bind-copies-and-quality-tiers-are-picture-boxes.adoc[ADR 0050]).
 
 [[decision-headroom-decides-encodes]]
 The server keeps no playback slots or transcode limit.
-Until the model decides, each worker refuses encodes beyond its own maximum, as a full worker.
+Until workers drop their own maximum number of encodes, a worker refuses encodes beyond that maximum, as a full worker.
 The server never refuses playback for a shortfall of encoder headroom.
 No separate rule removes variants from the advertised quality ladder.
-The requested variant always runs, and that worker's extra variants stop.
-The worker's memory budget only guards against runaway output.
+The requested variant always runs, and that worker's extra variants give way.
+The worker's memory budgets only protect the worker's memory.
 A memory refusal counts as a full worker.
 A job attempt that copies the video costs no encode capacity, even when it encodes audio.
 A capacity metric reports each worker's load in pixel rate, its shortfalls and its memory refusals.
@@ -73,10 +71,9 @@ A software encode keeps up when an allowed preset keeps it at the speed floor.
 At the same frame rate, every encode that keeps up comes before every encode that falls behind.
 
 Each new variant uses the worker's verified hardware encoder backend first.
-When the model predicts no headroom on that backend, the new variant uses the software encoder of the same codec.
+When no such backend has room (link:0131-the-headroom-model-learns-costs-from-cpu-time-and-plans-with-the-cpu-that-other-software-leaves.adoc[ADR 0131]), the new variant uses the software encoder of the same codec, if one can produce the output.
 A hardware encoder backend's bitrates rise only where its VMAF falls short of libx264 at `faster`.
 link:0100-a-failed-hardware-encoder-hands-the-requested-variant-to-software.adoc[ADR 0100] decides what happens when a hardware encoder backend fails.
-link:0099-the-server-names-producers-that-a-worker-pauses-or-holds-back.adoc[ADR 0099] decides which producers pause.
 
 Explicitly deferred:
 

@@ -156,6 +156,7 @@ None at present.
 - [ADR 0125: A Dedicated Web Container Serves Streamarr-web on the Same Origin as the API](adr/0125-a-dedicated-web-container-serves-streamarr-web-on-the-same-origin-as-the-api.adoc)
 - [ADR 0126: A ServerAdmin Can Present Seasons from Several Series Together](adr/0126-a-serveradmin-can-present-seasons-from-several-series-together.adoc)
 - [ADR 0127: One Confirmed Position Can Cover Several Episodes](adr/0127-one-confirmed-position-can-cover-several-episodes.adoc)
+- [ADR 0128: One Version of an Episode Can Span Several Files](adr/0128-one-version-of-an-episode-can-span-several-files.adoc)
 
 ## Domain language
 

@@ -812,6 +812,16 @@ A media title's representation in one library, built from that library's files.
 Versions of a media title inside one library share one item; libraries never share items.
 _Avoid_: media title, catalog entry, metadata item
 
+**Version**:
+One complete playable copy of a movie or episode among the copies on its item.
+An episode version can consist of one file or a sequence of parts (ADR 0128).
+_Avoid_: part (a file in a sequence), variant (a streaming choice)
+
+**Episode part**:
+One media file in an ordered sequence that plays one version of an episode (ADR 0128).
+Playing the episode uses the whole sequence. Choosing a part plays that file alone.
+_Avoid_: separate episode, version (the complete copy)
+
 **Catalog**:
 The server-wide set of catalog entries, independent of any library.
 _Avoid_: library; `Catalog` as a type name (jOOQ generates one)
@@ -933,6 +943,7 @@ _Avoid_: watch status (in prose), played
 **Resume position**:
 Where playback of an item resumes for a Profile.
 The resume position comes from the latest progress that a stream session saved for the item with a position above zero.
+For an episode in several parts, the file and time within it determine the episode's resume position (ADR 0128).
 A resume position counts only when Streamarr saved the resume position after the item's latest completion that is not dismissed.
 The GraphQL field `selectedProfileState.watchState.watchProgress` returns the resume position.
 _Avoid_: watch progress (in prose), bookmark, playback position
@@ -944,6 +955,7 @@ _Avoid_: resume position (the Profile's saved position, which a client may send 
 **Completion**:
 A watch-history entry that says a Profile watched an item.
 Playback that finishes creates a completion, and so does `markWatched`.
+For an episode in several parts, only finishing the final part creates a playback completion (ADR 0128).
 `markUnwatched` dismisses the item's completions.
 A dismissed completion stays in watch history but no longer makes the item watched and no longer counts toward last watched.
 _Avoid_: completed attempt (a job attempt that completes), play, view

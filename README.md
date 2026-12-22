@@ -161,6 +161,8 @@ None at present.
 - [ADR 0127: One Confirmed Position Can Cover Several Episodes](adr/0127-one-confirmed-position-can-cover-several-episodes.adoc)
 - [ADR 0128: One Version of an Episode Can Span Several Files](adr/0128-one-version-of-an-episode-can-span-several-files.adoc)
 - [ADR 0129: Every Action Names One Stream Session Registration, So a Stream Session Can Start Again at Once](adr/0129-every-action-names-one-stream-session-registration-so-a-stream-session-can-start-again-at-once.adoc)
+- [ADR 0130: The Worker Makes Extra Variants Give Way, and Reports Its Load to Every Server Instance](adr/0130-the-worker-makes-extra-variants-give-way-and-reports-its-load-to-every-server-instance.adoc)
+- [ADR 0131: The Headroom Model Learns Costs from CPU Time and Plans with the CPU That Other Software Leaves](adr/0131-the-headroom-model-learns-costs-from-cpu-time-and-plans-with-the-cpu-that-other-software-leaves.adoc)
 - [ADR 0132: The Current Episode Follows the Last Watched Episode, and Up Next Follows the Playing File](adr/0132-the-current-episode-follows-the-last-watched-episode-and-up-next-follows-the-playing-file.adoc)
 
 ## Domain language

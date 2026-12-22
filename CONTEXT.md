@@ -881,6 +881,12 @@ A ServerAdmin chooses each series' episode ordering in each library, and Streama
 Under an episode group, each section that holds a regular episode is the library's season item, and specials stay in Specials with their TMDB default-order season 0 numbers.
 _Avoid_: display order, sort order, episode order (unqualified)
 
+**Season assignment**:
+A ServerAdmin's choice to present a whole source season under an available season number of another series in one library (ADR 0126).
+The primary series supplies the combined series' title, artwork and overview.
+The source series keeps its episode ordering, file matches and catalog entries.
+_Avoid_: numbering correction (changes which episodes files match), merging catalog entries
+
 **Numbering correction**:
 A ServerAdmin's rule that sends one parsed season to a TMDB season, or one parsed episode to a TMDB episode, for a series in one library.
 An episode correction attaches to a parsed season and episode number, a parsed air date or a parsed absolute episode number.
@@ -939,7 +945,7 @@ _Avoid_: completed attempt (a job attempt that completes), play, view
 **Manual mark**:
 A `markWatched` or `markUnwatched` that a Profile applies to an item.
 A manual mark records that item as the mark's source, and records the item's media file only when the item holds exactly one media file (ADR 0079).
-A manual mark on a season or series applies to each episode.
+A manual mark on a season or series applies to each episode visible under it for the selected Profile, including assigned seasons under ADR 0126.
 `markUnwatched` also clears the resume positions that the mark covers.
 _Avoid_: toggle, override (reserved for administrative overrides in ADR 0024)
 

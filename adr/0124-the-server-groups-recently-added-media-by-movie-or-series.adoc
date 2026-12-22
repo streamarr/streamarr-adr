@@ -1,4 +1,4 @@
-= ADR 0124: Recently Added Orders One Card per Movie or Series by Added Time
+= ADR 0124: The Server Groups Recently Added Media by Movie or Series
 
 == Status
 
@@ -55,21 +55,22 @@ Until then, expired records distinguish late returns from new discoveries.
 Removing a library clears its records immediately.
 Adding the library again starts over.
 
-=== One card per movie or series
+=== One node per movie or series
 
 `Movie`, `Episode`, `Season` and `Series` expose `addedAt` in the schema's usual time format.
 `createdOn` remains the audit field.
 A season or series takes the latest added time among its episodes with files, or null if none qualify.
 Episode changes update both stored times in the same transaction.
 
-`Library.recentlyAdded(first: Int, after: String)` returns a connection of cards under the same authority and visibility rules as `Library.items`.
-Each card takes its `id` and `addedAt` from the top-level item.
-A distinct GraphQL type separates cards from items in the normalized cache (link:0048-clients-keep-live-lists-in-their-normalized-cache.adoc[ADR 0048]).
+`Library.recentlyAdded(first: Int, after: String)` returns a `RecentlyAddedConnection` under the same authority and visibility rules as `Library.items`.
+Each `RecentlyAddedEdge` has a nullable `RecentlyAddedMedia` node.
+The node takes its `id` and `addedAt` from the top-level item.
+The distinct type separates nodes from items in the normalized cache (link:0048-clients-keep-live-lists-in-their-normalized-cache.adoc[ADR 0048]).
 
 Only movies with files and series with at least one episode with files qualify.
-Each gets one card.
-The card counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
-The `target` union identifies the item to open.
+Each appears once.
+The server groups episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
+`target` uses the `RecentlyAddedTarget` union.
 
 [cols="3,1,2",options="header"]
 |===
@@ -80,45 +81,46 @@ The `target` union identifies the item to open.
 |Episodes across seasons | `Series` | Size of the group
 |===
 
-image::diagrams/0124-recently-added-card.png["Two episodes of season one arrive on Monday. A season two episode arrives exactly 24 hours after the first episode. The same card now targets the series and counts three episodes. A fourth episode arrives 28 hours later and takes the card alone. When that episode leaves, the card returns to the earlier group."]
+image::diagrams/0124-recently-added-media.png["The RecentlyAddedMedia node keeps the series ID throughout. Two episodes arrive on Monday, so the node targets season one and counts two episodes. A season two episode exactly 24 hours after the first changes the target to the series and the count to three. A fourth episode arrives 28 hours later. The node now targets that episode and counts one. When that episode leaves, the node again targets the series and counts three episodes."]
 
-The shelf uses `ADDED`, newest first.
+The connection uses `ADDED`, newest first.
 `ADDED` places nulls last in either direction.
 Ties, including nulls, sort by top-level sort title A to Z, then ascending id.
 A missing sort title counts as empty and comes first among ties.
 Each cursor carries the nullable time, sort title and id.
 Forward and backward pages, subscription edges and `orderKey` follow that order (link:0014-protocol-agnostic-pagination.adoc[ADR 0014]).
 
-=== Keeping the shelf current
+=== Live updates
 
-After commit, `recentlyAddedCardChanged(libraryId: ID!)` carries the top-level item's id.
+After commit, `recentlyAddedMediaChanged(libraryId: ID!)` delivers a `RecentlyAddedMediaChange` with `libraryId` and the top-level `itemId`.
+`media` carries the current node and `edge` carries its query edge.
 
-* The server sends the current card and query edge on arrival, return or changes to added time, target, count or edge.
-Sort title edits that change the edge qualify.
+* The server publishes arrivals, returns and changes to added time, target, count or edge.
+Sort title edits qualify when the edge changes.
 Unrelated edits do not.
-* If another group remains when the newest disappears, the server publishes that group on the same card.
-* When the item stays but loses its card, the server sends explicitly null `card` and `edge` fields without errors.
-Clients remove only shelf membership.
+* When the newest group disappears, the server publishes the next available group under the same id.
+* If a retained item no longer qualifies, the server sends explicitly null `media` and `edge` without errors.
+Clients remove only list membership.
 Neither field errors nor null nodes on present edges signal removal.
 
-The server reserves `libraryItemRemoved` for top-level deletion.
-Clients remove both item and card by id with that single receipt.
+Only top-level deletion triggers `libraryItemRemoved`.
+That single receipt removes both item and node by id.
 An episode change also updates the series' `ADDED` edge in `libraryItemUpdated`.
 
 At opening and before each delivery, the server requires a selected Profile and `ViewProfileActivity` for that Profile (link:0025-cedar-decides-authorization.adoc[ADR 0025]).
 NATS carries identifiers between server instances (link:0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc[ADR 0120]).
-In-range arrivals grow the loaded shelf without a cap (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
+In-range arrivals grow the loaded list without a cap (link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042]).
 Only Continue Watching on Home has a cap (link:0046-home-continue-watching-keeps-a-cap-without-backfill-reads.adoc[ADR 0046]).
 
 === Explicitly deferred
 
 * How dates follow files that change episodes under link:0047-numbering-corrections-follow-parsed-episode-numbers.adoc[ADR 0047] or link:0080-a-serveradmin-chooses-each-series-episode-ordering.adoc[ADR 0080].
-* Whether retained `MISSING` files count toward dates and cards (link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038], https://github.com/streamarr/streamarr-server/issues/449[streamarr/streamarr-server#449]).
+* Whether retained `MISSING` files count toward dates and list membership (link:0038-scans-remove-media-only-when-files-are-confirmed-missing.adoc[ADR 0038], https://github.com/streamarr/streamarr-server/issues/449[streamarr/streamarr-server#449]).
 * Which date survives when a fix match targets an existing item or departure record (ADR 0039, https://github.com/streamarr/streamarr-server/issues/430[streamarr/streamarr-server#430]).
 * Editing or importing added times, including from NFO files.
 * Client adoption, presentation and Content Ceiling filtering.
 * Restoring deleted unmatched items' dates through catalog entries.
-* Coalescing card changes during scans.
+* Coalescing `recentlyAddedMediaChanged` events during scans.
 
 == Consequences
 

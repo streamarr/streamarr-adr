@@ -783,14 +783,15 @@ Without such episodes, the season or series has no added time.
 _Avoid_: creation time (when the server created the item or the file system created a file)
 
 **Recently added**:
-The Home shelf of Recently added cards for one library, newest added time first (ADR 0124).
+The Home shelf for one library's recently added media, newest added time first (ADR 0124).
 
-**Recently added card**:
-One entry on Recently added, identified by the movie or series item's id (ADR 0124).
-A movie with a file has one card that opens the movie.
-A series has one card if at least one episode has a file.
-For a series, the card counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
-The card opens the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
+**Recently added media**:
+A library's latest arrivals, grouped by movie or series (ADR 0124).
+`Library.recentlyAdded` returns one `RecentlyAddedMedia` node per movie with files and one per series with at least one episode with files.
+The node keeps the top-level item's id even when the target changes.
+For a movie, the target is the movie itself.
+For a series, the server counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
+The target is the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:
 An optional highlight on Home drawn from items the selected Profile can see.

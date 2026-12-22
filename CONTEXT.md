@@ -950,6 +950,11 @@ A server instance keeps the playback sessions and stream sessions that it handle
 Each worker opens one worker session per server instance (ADR 0069).
 _Avoid_: replica (ADR 0018's earlier word), node (a Kubernetes machine), pod (where Kubernetes runs a server instance), server (where one process is meant), cluster member
 
+**Web container**:
+The service that serves the built Streamarr-web client and its Content Security Policy (ADR 0125).
+In Docker Compose the web container also forwards API requests to the server instance.
+On Kubernetes the Istio ingress gateway routes API requests directly to the server instances.
+
 **Library watcher**:
 The separate Rust service that watches every library folder and reports each changed or deleted path to the server through JetStream (ADR 0121).
 Each deployment runs one library watcher.

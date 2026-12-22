@@ -152,6 +152,7 @@ None at present.
 - [ADR 0121: A Separate Rust Library Watcher Reports Changed and Deleted Paths, and the Server Decides Which Changes Matter](adr/0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc)
 - [ADR 0122: PostgreSQL and db-scheduler Keep Durable Work, and NATS Only Tells Server Instances When to Check](adr/0122-postgresql-and-db-scheduler-keep-durable-work-and-nats-only-tells-server-instances-when-to-check.adoc)
 - [ADR 0123: Verified Account Recovery Reserves One Check of the New Password](adr/0123-verified-account-recovery-reserves-one-check-of-the-new-password.adoc)
+- [ADR 0125: A Dedicated Web Container Serves Streamarr-web on the Same Origin as the API](adr/0125-a-dedicated-web-container-serves-streamarr-web-on-the-same-origin-as-the-api.adoc)
 
 ## Domain language
 

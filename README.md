@@ -155,6 +155,7 @@ None at present.
 - [ADR 0124: The Server Groups Recently Added Media by Movie or Series](adr/0124-the-server-groups-recently-added-media-by-movie-or-series.adoc)
 - [ADR 0125: A Dedicated Web Container Serves Streamarr-web on the Same Origin as the API](adr/0125-a-dedicated-web-container-serves-streamarr-web-on-the-same-origin-as-the-api.adoc)
 - [ADR 0126: A ServerAdmin Can Present Seasons from Several Series Together](adr/0126-a-serveradmin-can-present-seasons-from-several-series-together.adoc)
+- [ADR 0127: One Confirmed Position Can Cover Several Episodes](adr/0127-one-confirmed-position-can-cover-several-episodes.adoc)
 
 ## Domain language
 

@@ -269,7 +269,21 @@ _Avoid_: next up, on deck, next episode (unqualified), current episode (where a 
 Up next starts without a further action from the viewer.
 Autoplay never crosses a gap, which is an episode without a file or a jump in season numbers (ADR 0132).
 A placed special counts in the season that holds it.
+Each Profile turns autoplay on or off and chooses the time before the still watching check (ADR 0133).
+The GraphQL field `UpNext.start` says whether Up next starts by itself, and otherwise why it waits for the viewer.
 _Avoid_: Auto (a quality), auto-next, a browser's autoplay policy (the browser's own rule for starting video, always named in full)
+
+**Up next prompt**:
+What the player shows near the end of the playing episode to offer Up next, with a button that starts Up next at once (ADR 0133).
+The prompt counts down only while Up next can start by itself.
+Input from the viewer, other than moving the mouse alone, cancels the countdown, and the prompt stays.
+_Avoid_: next episode prompt, autoplay prompt
+
+**Still watching check**:
+The server's check, between two episodes, of how long the viewer has given no input (ADR 0133).
+When that time reaches the time that applies to the Profile, Up next waits, and the Up next prompt asks whether the viewer is still watching.
+For the check, moving the mouse and answering the question are input, and an episode that starts by itself is not.
+_Avoid_: inactivity timeout, idle check (a stream session is idle without requests, ADR 0090), sleep timer (stops playback at a time that the viewer sets)
 
 **Stream session**:
 One direct play of a media file, or one HLS stream with its variants and their job attempts, inside a playback session.

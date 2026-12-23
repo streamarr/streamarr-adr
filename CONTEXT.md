@@ -269,7 +269,21 @@ _Avoid_: next up, on deck, next episode (unqualified), current episode (where a 
 Up next starts without a further action from the viewer.
 Autoplay never crosses a gap, which is an episode without a file or a jump in season numbers (ADR 0132).
 A placed special counts in the season that holds it.
+Each Profile turns autoplay on or off and chooses the time before the still watching check (ADR 0133).
+The GraphQL field `UpNext.start` says whether Up next starts by itself, and otherwise why it waits for the viewer.
 _Avoid_: Auto (a quality), auto-next, a browser's autoplay policy (the browser's own rule for starting video, always named in full)
+
+**Up next prompt**:
+What the player shows near the end of the playing episode to offer Up next, with a button that starts Up next at once (ADR 0133).
+The prompt counts down only while Up next can start by itself.
+Input from the viewer, other than moving the mouse alone, cancels the countdown, and the prompt stays.
+_Avoid_: next episode prompt, autoplay prompt
+
+**Still watching check**:
+The server's check, between two episodes, of how long the viewer has given no input (ADR 0133).
+When that time reaches the time that applies to the Profile, Up next waits, and the Up next prompt asks whether the viewer is still watching.
+For the check, moving the mouse and answering the question are input, and an episode that starts by itself is not.
+_Avoid_: inactivity timeout, idle check (a stream session is idle without requests, ADR 0090), sleep timer (stops playback at a time that the viewer sets)
 
 **Stream session**:
 One direct play of a media file, or one HLS stream with its variants and their job attempts, inside a playback session.
@@ -368,7 +382,7 @@ How the client reached the server for a playback session, as the client attests 
 _Avoid_: home, away, at home (ADR 0050's earlier wording), network class, location
 
 **Upload budget**:
-The optional share of the server's internet upload that counted stream sessions may use together: 80% of the upload speed that a ServerAdmin enters, off until one is entered. Server instances share one upload budget through the snapshots of their active streams (ADR 0120). A stream session counts at the average bitrate of the variant that its player last requested, unless its network route is `LOCAL_NETWORK` or it is suspended. When the server serves a multivariant playlist, the budget leaves out the variants that would take the counted stream sessions over the share and always keeps the lowest. It never refuses playback and never changes a direct play. It turns a copy into an encode in one case only. In Auto, a new stream session's copy that the playlist lists alone and that does not fit the share plays as an encode instead, whatever the copy's range. When that encode is SDR and the copy would have played HDR, the server names the format change `HDR_NOT_KEPT` (ADR 0106). Viewer messages call the upload budget "the server's configured upload limit" (ADR 0106). The copy still plays over the share when no encode can start. A copy in Original always plays (ADR 0050). A stream session that replaces another after a lower variant beside the copy fails follows the same rule, and its encode leaves the failed lower variant's encode out (ADR 0013).
+The optional share of the server's internet upload that counted stream sessions may use together: 80% of the upload speed that a ServerAdmin enters, off until one is entered. Server instances share one upload budget through the snapshots of their active streams (ADR 0120). A stream session counts at the average bitrate of the variant that its player last requested, unless its network route is `LOCAL_NETWORK`, it is suspended, or a counted playback session names its playback session as the one that it follows (ADR 0134). When the server serves a multivariant playlist, the budget leaves out the variants that would take the counted stream sessions over the share and always keeps the lowest. It never refuses playback and never changes a direct play. It turns a copy into an encode in one case only. In Auto, a new stream session's copy that the playlist lists alone and that does not fit the share plays as an encode instead, whatever the copy's range. When that encode is SDR and the copy would have played HDR, the server names the format change `HDR_NOT_KEPT` (ADR 0106). Viewer messages call the upload budget "the server's configured upload limit" (ADR 0106). The copy still plays over the share when no encode can start. A copy in Original always plays (ADR 0050). A stream session that replaces another after a lower variant beside the copy fails follows the same rule, and its encode leaves the failed lower variant's encode out (ADR 0013).
 _Avoid_: bandwidth limit, bandwidth cap, upload limit (in code and docs, where it names the worker's segment upload limit), quota, throttle
 
 **Connection hint**:

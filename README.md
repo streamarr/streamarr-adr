@@ -164,6 +164,8 @@ None at present.
 - [ADR 0130: The Worker Makes Extra Variants Give Way, and Reports Its Load to Every Server Instance](adr/0130-the-worker-makes-extra-variants-give-way-and-reports-its-load-to-every-server-instance.adoc)
 - [ADR 0131: The Headroom Model Learns Costs from CPU Time and Plans with the CPU That Other Software Leaves](adr/0131-the-headroom-model-learns-costs-from-cpu-time-and-plans-with-the-cpu-that-other-software-leaves.adoc)
 - [ADR 0132: The Current Episode Follows the Last Watched Episode, and Up Next Follows the Playing File](adr/0132-the-current-episode-follows-the-last-watched-episode-and-up-next-follows-the-playing-file.adoc)
+- [ADR 0133: The Server Decides Whether Up Next Starts by Itself, and Each Profile Owns the Autoplay Settings](adr/0133-the-server-decides-whether-up-next-starts-by-itself.adoc)
+- [ADR 0134: The Client Prepares Up Next in a Playback Session of Its Own Before the Playing Episode Ends](adr/0134-the-client-prepares-up-next-in-a-playback-session-of-its-own.adoc)
 
 ## Domain language
 

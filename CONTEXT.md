@@ -843,7 +843,7 @@ Each scan or watcher attempt reads the application clock at file discovery.
 The attempt that creates the item or attaches the file supplies the discovery time, even if an earlier attempt saw the file.
 A newly catalogued episode has no added time until its first file arrives.
 A retained movie or episode keeps its added time without files.
-A recognized return to the same library within 24 hours after the item lost its last file, inclusive, restores that time.
+A recognized return to the same library restores that time within 24 hours, inclusive, after the item lost its last file or was deleted, whichever came first.
 A later return takes discovery time.
 Additional versions never lower either return date.
 A season or series takes the latest added time among its episodes with files.

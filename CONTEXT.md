@@ -17,17 +17,18 @@ One Account password from the time the person sets the password until the next c
 Rehashing the same password leaves the revision unchanged.
 Attempts against one revision never count against the next (ADR 0030).
 
-**Account recovery**:
-Replacing the password without a signed-in session by redeeming a password reset code.
+**Password reset**:
+A person without a signed-in session sets a new password by redeeming a password reset code.
 The person still signs in with the new password and every required factor (ADR 0123).
+_Avoid_: Account recovery, password recovery (the person sets a new password, and a later design may need "recovery" for a lost MFA factor)
 
 **Password reset code**:
-A single-use secret that a ServerAdmin issues so that a person can recover an Account (ADR 0123).
+A single-use secret that a ServerAdmin issues so that a person can reset an Account's password (ADR 0123).
 _Avoid_: recovery code (a recovery code usually replaces a lost MFA factor)
 
 **Known client**:
 A browser or app that holds a valid known-client token for an Account.
-A client receives the token when a person signs in there with the password, completes setup, accepts an Account invitation, changes the password while signed in or completes Account recovery.
+A client receives the token when a person signs in there with the password, completes setup, accepts an Account invitation, changes the password while signed in or completes a password reset.
 A client whose token expired, was dropped or belongs to an earlier password revision is not a known client and shares the public login limit.
 Each known client has its own login limit for that Account, so public login attempts cannot delay sign-in there (ADR 0123).
 _Avoid_: trusted device, known device (a Device is paired and registered to one Household)

@@ -167,6 +167,7 @@ None at present.
 - [ADR 0133: The Server Decides Whether Up Next Starts by Itself, and Each Profile Owns the Autoplay Settings](adr/0133-the-server-decides-whether-up-next-starts-by-itself.adoc)
 - [ADR 0134: The Client Prepares Up Next in a Playback Session of Its Own Before the Playing Episode Ends](adr/0134-the-client-prepares-up-next-in-a-playback-session-of-its-own.adoc)
 - [ADR 0135: The Apple TV App Draws Its Own Player Controls over Apple's Player View](adr/0135-the-apple-tv-app-draws-its-own-player-controls-over-apples-player-view.adoc)
+- [ADR 0136: Null in a Subscription Payload Never Means That Something Is Gone](adr/0136-null-in-a-subscription-payload-never-means-that-something-is-gone.adoc)
 
 ## Domain language
 

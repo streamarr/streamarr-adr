@@ -843,7 +843,7 @@ Each scan or watcher attempt reads the application clock at file discovery.
 The attempt that creates the item or attaches the file supplies the discovery time, even if an earlier attempt saw the file.
 A newly catalogued episode has no added time until its first file arrives.
 A retained movie or episode keeps its added time without files.
-A recognized return in the same library within 24 hours of departure, inclusive, restores that time.
+A recognized return to the same library restores that time within 24 hours, inclusive, after the item lost its last file or was deleted, whichever came first.
 A later return takes discovery time.
 Additional versions never lower either return date.
 A season or series takes the latest added time among its episodes with files.
@@ -856,10 +856,10 @@ The Home shelf for one library's recently added media, newest added time first (
 **Recently added media**:
 A library's latest arrivals, grouped by movie or series (ADR 0124).
 `Library.recentlyAdded` returns one `RecentlyAddedMedia` node per movie with files and one per series with at least one episode with files.
-The node keeps the top-level item's id even when the target changes.
-For a movie, the target is the movie itself.
+The node keeps the movie or series id even when its item changes.
+For a movie, the node's item is the movie itself.
 For a series, the server counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
-The target is the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
+The node's item is the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
 **Billboard**:
 An optional highlight on Home drawn from items the selected Profile can see.

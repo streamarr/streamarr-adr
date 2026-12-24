@@ -34,7 +34,7 @@ _Avoid_: recovery code, saved password reset code (a person saves that code offl
 
 **Known client**:
 A browser or app that holds a valid known-client token for an Account.
-A client receives the token when a person signs in there with the password, sets the password or completes Account recovery.
+A client receives the token when a person signs in there with the password, completes setup, accepts an Account invitation, changes the password while signed in or completes Account recovery.
 A client whose token expired, was dropped or belongs to an earlier password revision is not a known client and shares the public login limit.
 Each known client has its own login limit for that Account, so public login attempts cannot delay sign-in there (ADR 0123).
 _Avoid_: trusted device, known device (a Device is paired and registered to one Household)

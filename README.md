@@ -154,7 +154,7 @@ None at present.
 - [ADR 0120: Streamarr Processes Exchange Protobuf Messages Through NATS, and Playback Never Depends on NATS](adr/0120-streamarr-processes-exchange-protobuf-messages-through-nats-and-playback-never-depends-on-nats.adoc)
 - [ADR 0121: A Separate Rust Library Watcher Reports Changed and Deleted Paths, and the Server Decides Which Changes Matter](adr/0121-a-separate-rust-library-watcher-reports-changed-and-deleted-paths-and-the-server-decides-which-changes-matter.adoc)
 - [ADR 0122: PostgreSQL and db-scheduler Keep Durable Work, and NATS Only Tells Server Instances When to Check](adr/0122-postgresql-and-db-scheduler-keep-durable-work-and-nats-only-tells-server-instances-when-to-check.adoc)
-- [ADR 0123: Verified Account Recovery Reserves One Check of the New Password](adr/0123-verified-account-recovery-reserves-one-check-of-the-new-password.adoc)
+- [ADR 0123: Account Recovery Works without a Session, and Each Known Client Has Its Own Login Limit](adr/0123-verified-account-recovery-reserves-one-check-of-the-new-password.adoc)
 - [ADR 0124: The Server Groups Recently Added Media by Movie or Series](adr/0124-the-server-groups-recently-added-media-by-movie-or-series.adoc)
 - [ADR 0125: A Dedicated Web Container Serves Streamarr-web on the Same Origin as the API](adr/0125-a-dedicated-web-container-serves-streamarr-web-on-the-same-origin-as-the-api.adoc)
 - [ADR 0126: A ServerAdmin Can Present Seasons from Several Series Together](adr/0126-a-serveradmin-can-present-seasons-from-several-series-together.adoc)

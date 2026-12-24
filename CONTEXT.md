@@ -27,14 +27,15 @@ An Account can have only one valid saved recovery code at a time.
 The server returns each code once and replaces the code after use (ADR 0123).
 _Avoid_: recovery code (unqualified), password reset code (a ServerAdmin issues that code separately), pairing code
 
-**Protected password check**:
-The single check of the new password that the server reserves briefly for the client that completed Account recovery.
-Public login attempts cannot consume or delay the protected password check (ADR 0123).
+**Known client**:
+A browser or app where a person has signed in to an Account with the password, set the password or completed Account recovery.
+Each known client has its own login limit, so public login attempts cannot delay sign-in there (ADR 0123).
+_Avoid_: trusted device, known device (a Device is paired and registered to one Household)
 
-**Login proof**:
-The short-lived secret that the recovering client presents once at sign-in to claim the protected password check.
-The login proof applies only to that recovery transaction, Account and password revision (ADR 0123).
-_Avoid_: authorization (a decision about what an Account may do), session token
+**Known-client token**:
+The signed token that a known client presents at sign-in to use its own login limit.
+Each token works for one Account and one password revision, and never replaces the password or a required factor (ADR 0123).
+_Avoid_: device cookie, session token, credential
 
 **Household**:
 A private boundary for administration, catalog and local policy.

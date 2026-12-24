@@ -861,6 +861,12 @@ For a movie, the node's item is the movie itself.
 For a series, the server counts episodes with files whose added times fall in the 24 hours ending at the series' added time, including both endpoints.
 The node's item is the episode for one arrival, the season for several arrivals in one season or the series for arrivals across seasons.
 
+**Placement**:
+Where a changed item is in one list now (ADR 0136).
+A placement is the edge that the list's query returns, or `RemovedFromList` with the item's id.
+An item that is not in a list can still exist, so a placement never says that the server deleted the item.
+_Avoid_: removal (the library operation), null edge, RPU placement (where a video stream puts its RPUs)
+
 **Billboard**:
 An optional highlight on Home drawn from items the selected Profile can see.
 

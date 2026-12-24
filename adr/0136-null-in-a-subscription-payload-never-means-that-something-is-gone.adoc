@@ -1,0 +1,92 @@
+= ADR 0136: Null in a Subscription Payload Never Means That Something Is Gone
+
+== Status
+
+Accepted
+
+== Context
+
+link:0042-graphql-subscriptions-run-over-websocket-until-token-expiry.adoc[ADR 0042] lets subscription payloads keep queried lists current without another query.
+A change can put an item in a list, move the item, or take the item out.
+ADR 0042 also turns a field that fails to resolve into null, and the operation keeps running.
+
+Four payloads used null to say that something was gone: library items, Recently added media, Continue Watching and active streams.
+The same null could mean that the server failed to read the value.
+Only the errors in the message told the two apart.
+Each client had to compare the path of every error with the path of every null, including aliases and list indices.
+A client that skipped the comparison would take a movie off the screen because one database read failed.
+Both cases had the same type, so no compiler or generated client type could catch the mistake.
+
+The null also forced each payload to repeat an ID.
+An edge already carries its item's ID, but a null edge does not.
+
+== Decision
+
+A subscription payload never uses null to say that the changed item or stream is gone.
+The payload says so with a type of its own, and that type names what is gone by ID.
+Null in the same place means only that the server could not read the value, and the message then carries an error.
+Null keeps its usual meaning in an item's other fields, such as a missing summary.
+
+[cols="3,2,2",options="header"]
+|===
+|Payload | Still there | Gone
+|`LibraryItemChange.placement(sort, filter)` | `MediaEdge` | `RemovedFromList`
+|`RecentlyAddedMediaChange.placement` | `RecentlyAddedEdge` | `RemovedFromList`
+|`WatchStateChange.continueWatching`, for each item | `ContinueWatchingEdge` | `RemovedFromList`
+|`activeStreamsChanged` | `ActiveStream` | `EndedActiveStream`
+|===
+
+Each row is a GraphQL union of its two types.
+
+image::diagrams/0136-what-a-placement-tells-the-client.png["A change's placement has three outcomes. An edge means that the item is in the list, so the client places the edge by its order key. RemovedFromList means that the item is not in the list, so the client takes the item out of this list and keeps the item in the cache. Null with an error means that the server could not read the placement, so the client keeps the list and runs the query again."]
+
+=== Placements
+
+A placement says where a changed item is in one list now.
+The placement is the same edge that the list's query returns, or `RemovedFromList`.
+
+* `RemovedFromList` holds only `nodeId`, the ID that the item's edge carries as `node.id`.
+All lists share `RemovedFromList`.
+* A list with a sort and a filter has one placement for each combination.
+A client that shows two views of a library asks one change for both placements.
+* The server does not know which items a client shows.
+The server therefore sends `RemovedFromList` even for a changed item that the list never held, and a client that does not hold the item ignores `RemovedFromList`.
+* `RemovedFromList` concerns one list.
+The item can still exist, so the client keeps the item in its cache.
+Only `libraryItemRemoved` and `libraryRemoved` say that the server deleted something.
+* `LibraryItemChange` also carries the item's current fields in `item`.
+A deletion before delivery leaves no fields, so `item` is null, but only the types above say what happened.
+
+=== Failed reads
+
+When a placement is null, the client keeps the item where it is and revalidates, as ADR 0042 requires.
+The same applies to an edge whose node is null.
+
+=== New payloads
+
+A payload for a new list uses a union of the list's edge and `RemovedFromList`.
+A payload for anything else that can end or disappear gets its own type for that case, with the ID.
+
+== Consequences
+
+* A client that forgets to check for errors keeps a stale item until the next read, instead of dropping an item that still exists.
+* An item's ID appears once in a placement: in the edge's node, or in `RemovedFromList`.
+* A client must select both types of each union.
+A client that omits `RemovedFromList` never takes an item out of a list.
+* A placement that the server could not read does not name its item.
+Clients do not need the name, because they run the whole query again.
+* The change breaks every client that selects the old fields.
+The server change and the matching client changes therefore merge together.
+
+== Rejected Alternatives
+
+* Keep null and check for errors — every client must repeat the comparison, and a missed check takes items off the screen.
+* An action field beside a nullable edge — the type allows contradictions, such as an item that is gone and still has an edge, and one action cannot describe several views.
+* A separate subscription for items that leave a list — two operations have no order between them, and each connection has a limited number of operations.
+* One removal type per list — three types would have the same field and the same meaning.
+* A name that says deleted, such as `DeletedItem` — an item that leaves a list usually still exists.
+
+== References
+
+* https://spec.graphql.org/September2025/#sec-Handling-Execution-Errors[GraphQL Specification — Handling Execution Errors]
+* https://github.com/streamarr/streamarr-server/blob/main/docs/graphql-subscriptions.adoc[GraphQL subscription guide]

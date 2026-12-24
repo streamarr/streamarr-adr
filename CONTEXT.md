@@ -18,14 +18,19 @@ Rehashing the same password leaves the revision unchanged.
 Attempts against one revision never count against the next (ADR 0030).
 
 **Account recovery**:
-Replacing the password without a signed-in session by redeeming a saved recovery code or a password reset code issued by a ServerAdmin.
+Replacing the password without a signed-in session by redeeming the Account's saved password reset code or a password reset code that a ServerAdmin issued.
 The person still signs in with the new password and every required factor (ADR 0123).
 
-**Saved recovery code**:
+**Saved password reset code**:
 A single-use secret that a person saves offline to recover an Account without another ServerAdmin.
-An Account can have only one valid saved recovery code at a time.
+An Account can have only one valid saved password reset code at a time.
 The server returns each code once and replaces the code after use (ADR 0123).
-_Avoid_: recovery code (unqualified), password reset code (a ServerAdmin issues that code separately), pairing code
+_Avoid_: recovery code or saved recovery code (a recovery code usually replaces a lost MFA factor), password reset code (a ServerAdmin issues that code separately), pairing code
+
+**Password reset code**:
+A single-use secret that a ServerAdmin issues so that a person can recover an Account.
+When a ServerAdmin issues a password reset code, the server never reveals the Account's saved password reset code (ADR 0123).
+_Avoid_: recovery code, saved password reset code (a person saves that code offline)
 
 **Known client**:
 A browser or app where a person has signed in to an Account with the password, set the password or completed Account recovery.

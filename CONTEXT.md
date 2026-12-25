@@ -95,7 +95,7 @@ A ProfileManager of the Profile, or a ServerAdmin, sends a share request to that
 For a self-managed Personal Profile, only that Profile's own Account or a ServerAdmin may send one.
 A HouseholdAdmin of that Household, or a ServerAdmin, accepts the share request or declines it.
 Acceptance makes the share active, and the Profile is then available in that Household.
-A declined share request has the status `REJECTED`.
+A declined share request has the status `DECLINED`.
 A share request that nobody answers expires after the invitation lifetime that a ServerAdmin sets, 7 days by default.
 The Account that sent a share request may cancel it while it waits, and so may the Account whose self-managed Personal Profile it would share.
 A new share request for the same Profile and Household replaces the waiting one.

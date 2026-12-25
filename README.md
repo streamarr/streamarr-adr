@@ -102,7 +102,7 @@ None at present.
 - [ADR 0068: Each Client Carries Session Tokens the Way It Can Protect Them](adr/0068-each-client-carries-session-tokens-the-way-it-can-protect-them.adoc)
 - [ADR 0069: Transcode Workers Dial Out to the Server, and the Live Worker Session Fences Their Job Attempts](adr/0069-transcode-workers-dial-out-and-the-worker-session-fences-job-attempts.adoc)
 - [ADR 0070: A Linked Device Is Registered to One Household and Its Account Session May Only View](adr/0070-a-linked-device-is-registered-to-one-household-and-may-only-view.adoc)
-- [ADR 0071: A Share Invitation Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-invitation-names-its-household-by-a-single-use-share-code.adoc)
+- [ADR 0071: A Share Request Names Its Target Household by a Single-Use Share Code That the Household Issues](adr/0071-a-share-request-names-its-household-by-a-single-use-share-code.adoc)
 - [ADR 0072: A Server Shutdown Ends Within a Fixed Budget and Interrupting Durable Work Is Not a Failure](adr/0072-a-server-shutdown-ends-within-a-fixed-budget-and-interrupting-durable-work-is-not-a-failure.adoc)
 - [ADR 0073: Native macOS Workers Run on Apple Silicon beside a Server on the Same Mac](adr/0073-native-macos-workers-run-on-apple-silicon-beside-a-server-on-the-same-mac.adoc)
 - [ADR 0074: Each Worker Grants a Separate Capacity for Each Kind of Probe Work, and Playback Probes Go First](adr/0074-workers-grant-probe-capacities-and-playback-probes-go-first.adoc)

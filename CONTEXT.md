@@ -278,7 +278,8 @@ _Avoid_: Auto (a quality), auto-next, a browser's autoplay policy (the browser's
 **Up next prompt**:
 What the player shows near the end of the playing episode to offer Up next, with a button that starts Up next at once (ADR 0133).
 The prompt counts down only while Up next can start by itself.
-Input from the viewer, other than moving the mouse alone, cancels the countdown, and the prompt stays.
+A skip forward during the countdown starts Up next.
+Other input from the viewer, except moving the mouse alone, cancels the countdown, and the prompt stays.
 _Avoid_: next episode prompt, autoplay prompt
 
 **Still watching check**:

@@ -45,7 +45,7 @@ An Account may also use another Household while its Personal Profile is shared t
 _Avoid_: home Household (ADR 0022's wording)
 
 **Profile**:
-A portable viewing identity with its own name, picture, PIN, Kid or Adult kind, optional Content Ceiling, viewing history, progress and preferences.
+A portable viewing identity with its own name, picture, PIN, Kid or Adult kind, Content Ceiling (optional only for an Adult Profile), viewing history, progress and preferences.
 A Profile belongs to exactly one Household and can be shared into others, and its data and policy go with it.
 A Profile cannot sign in or hold administrative authority.
 _Avoid_: viewing profile, profile (unqualified, where a codec profile could be meant)

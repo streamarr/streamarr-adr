@@ -1,0 +1,105 @@
+= ADR 0137: The Worker Decides Which Job Attempts Pause, From What the Server Says About Each Viewer
+
+== Status
+
+Proposed
+
+== Context
+
+A seek waits for its first media segment while other job attempts on the worker use the CPU.
+Many of those job attempts run far ahead of their viewers.
+Pausing them delivers the seek's first media segment sooner.
+
+link:0099-the-server-names-producers-that-a-worker-pauses-or-holds-back.adoc[ADR 0099] lets each server instance name the job attempts that a worker pauses.
+Several server instances share each worker (link:0119-stream-urls-carry-signed-decisions-and-the-gateway-routes-each-playback-session-to-one-server-instance.adoc[ADR 0119]).
+A server instance knows only the job attempts that it started.
+So a seek never pauses a job attempt of another server instance.
+To compare its own viewers, a server instance also needs one lock that all of them share.
+
+link:0130-the-worker-makes-extra-variants-give-way-and-reports-its-load-to-every-server-instance.adoc[ADR 0130] already lets the worker pause extra variants by itself.
+With both ADRs, two owners would pause the same processes.
+
+A job attempt's lead is the media that the job attempt itself stored, without a gap, after its viewer's position.
+The worker uploads that media and knows the start of every media segment.
+The worker lacks only the viewer's position.
+
+== Decision
+
+The server says what each job attempt is for and where its viewer is.
+The worker decides which job attempts pause.
+
+=== What the server says
+
+The server describes each job attempt in the start command, and again whenever the description changes:
+
+* what the job attempt is for: an extra variant, the left variant, or another variant that a player needs (link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089])
+* whether a seek waits for the job attempt's first media segment
+* the viewer's position, and whether the position advances
+
+The viewer's position is the end of the furthest media that the player has requested since its latest seek, or the reported position when that is further.
+The worker moves an advancing position forward with its own clock.
+The server corrects the position when the worker would be wrong by more than a small limit.
+The limit is tighter when the viewer is further ahead than the worker believes, because that error can pause a job attempt too long.
+
+Each description replaces the job attempt's previous one as a whole.
+Each description carries a number, and the worker ignores an older one.
+Only the server instance that started a job attempt describes it.
+The description never appears in the load report.
+
+=== What the worker decides
+
+One owner in the worker holds every reason to pause, across all worker sessions.
+A job attempt runs when no reason is left.
+
+* *A seek waits.*
+The worker pauses each other job attempt whose lead outlasts the hold limit, the longest media segment ahead and a position margin together.
+Each pause lasts at most the hold limit.
+Before another such pause, the job attempt runs for at least the pause's duration and delivers a new media segment.
+* *The job attempt is far ahead.*
+The worker holds back a job attempt whose lead exceeds a high-water mark, until the lead falls to a low-water mark.
+Both marks rise when a media segment ahead is longer than the target segment duration.
+* *An extra variant gives way.*
+ADR 0130 holds those rules.
+
+The worker decides again when a job attempt stores a media segment, when a description changes and when a time limit ends.
+A job attempt without a known position never pauses for the first two reasons.
+A job attempt whose player has requested media past the lead has no lead, so the worker never pauses it for the first two reasons.
+
+=== How the worker pauses
+
+The worker sends SIGSTOP to each FFmpeg process of the job attempt, and SIGCONT to resume.
+The worker signals only through a pidfd, so a signal never reaches a process that reused a pid.
+A worker without pidfd support pauses nothing.
+Paused time counts neither as production time nor toward the encoder's stall timeout.
+The worker resumes FFmpeg before it stops FFmpeg.
+
+Explicitly deferred:
+
+* Budgeting the media segments ahead at the measured speed instead of at real time.
+
+== Consequences
+
+* A seek pauses every job attempt with enough lead on its worker, whichever server instance started it.
+* A pause can start and end as soon as a lead changes.
+* No server instance compares its viewers, so they share no lock for pauses.
+* The server sends more messages than under ADR 0099, a few for each viewer and minute.
+* When a viewer skips ahead, the worker trusts the old lead until the description arrives.
+The hold limit bounds a pause for a seek in that time.
+The low-water mark and the correction bound a hold.
+* When every other job attempt lacks a lead, a seek is as slow as without pauses.
+* The hold limit, the margin and both marks become settings of the worker.
+
+== Rejected Alternatives
+
+* The server names the job attempts (ADR 0099): no server instance sees the others' job attempts.
+* The server says how long each job attempt can pause: the server keeps the evidence for every lead, and must track what each worker still believes after a late message.
+* The server also says that a player waits: the position already says so.
+* Server instances share their viewers' positions with each other: playback would depend on another channel between them.
+* Lower CPU priority for the other job attempts: the seek's first media segment arrived later than with a pause, and an unprivileged worker cannot raise the priority again.
+
+== References
+
+* link:0089-variants-start-on-demand-and-the-variant-a-player-leaves-runs-until-the-switch-delivers.adoc[ADR 0089]
+* https://github.com/streamarr/streamarr-server/issues/499[streamarr/streamarr-server#499]
+* https://github.com/streamarr/streamarr-server/issues/500[streamarr/streamarr-server#500]
+* https://man7.org/linux/man-pages/man7/signal.7.html[signal(7)]

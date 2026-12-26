@@ -168,6 +168,7 @@ None at present.
 - [ADR 0134: The Client Prepares Up Next in a Playback Session of Its Own Before the Playing Episode Ends](adr/0134-the-client-prepares-up-next-in-a-playback-session-of-its-own.adoc)
 - [ADR 0135: The Apple TV App Draws Its Own Player Controls over Apple's Player View](adr/0135-the-apple-tv-app-draws-its-own-player-controls-over-apples-player-view.adoc)
 - [ADR 0136: Null in a Subscription Payload Never Means That Something Is Gone](adr/0136-null-in-a-subscription-payload-never-means-that-something-is-gone.adoc)
+- [ADR 0137: The Worker Decides Which Job Attempts Pause, From What the Server Says About Each Viewer](adr/0137-the-worker-decides-which-job-attempts-pause-from-what-the-server-says-about-each-viewer.adoc)
 
 ## Domain language
 

@@ -2,6 +2,12 @@
 
 This glossary defines shared Streamarr domain terms.
 
+Use a glossary term when you mean that concept.
+Its _Avoid_ list names words that are wrong **for that concept** only.
+Ordinary words such as `job`, `status` or `task` are fine in their usual software meaning.
+Most classes need no glossary term.
+Prefer a plain, common name, and if the glossary forces an odd one, propose changing the glossary.
+
 ## Language
 
 ### Identity

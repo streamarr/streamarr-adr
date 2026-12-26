@@ -124,7 +124,9 @@ _Avoid_: Household id (the key that a share code replaces), invite code or invit
 **Passport**:
 The protobuf message that identifies an Account, and optionally a Profile, in a message between Streamarr processes (ADR 0120).
 A Passport holds identifiers only, with no token and no signature.
-No message between Streamarr processes carries an access token or a playback token, so a message that must name an Account or Profile carries a Passport.
+No message between Streamarr processes carries an access token or a playback token.
+A message that identifies an Account carries a Passport.
+A message about a Profile alone carries the Profile's identifier.
 The recipient trusts a Passport because the deployment limits which processes reach NATS.
 Inside one server process, the identity that the server reads from a verified token stays the authenticated identity, not a Passport.
 _Avoid_: token, credential, claims, principal, authenticated identity (the identity read from a verified token inside one process)

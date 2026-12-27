@@ -1,6 +1,6 @@
 # Streamarr ADRs: agent guide
 
-This repository holds Streamarr's architecture decisions (`adr/`) and the shared glossary (`CONTEXT.md`).
+This repository holds Streamarr's architecture decisions (`adr/`) and the shared glossary (`GLOSSARY.md`).
 
 ## An ADR records one decision
 
@@ -26,11 +26,11 @@ This repository holds Streamarr's architecture decisions (`adr/`) and the shared
 ## Writing
 
 - Active voice, short sentences, one point per sentence. Repeat the noun instead of "it" or "this".
-- Use `CONTEXT.md` terms. A new term is part of the same pull request.
+- Use `GLOSSARY.md` terms. A new term is part of the same pull request.
 - Never name competitor products, private machines, or personal paths.
 
 ## Checks
 
 - Run `npm ci` once, then `node --test` and `node scripts/lint-adrs.mjs`. CI runs both on every pull request.
-- The lint checks each ADR's words, sections, Status, diagrams, number, catalog entry, links, rendering and forbidden constructs. It also checks links from README.md and CONTEXT.md into `adr/`. `--help` lists the rules.
+- The lint checks each ADR's words, sections, Status, diagrams, number, catalog entry, links, rendering and forbidden constructs. It also checks links from README.md and GLOSSARY.md into `adr/`. `--help` lists the rules.
 - The lint catches honest mistakes by agents acting in good faith. A human reviews every pull request. Deliberate disguise, such as HTML entities, raw HTML, attribute tricks or moving text to dodge the count, is out of scope. Rare constructs that are hard to check fail outright.

@@ -118,7 +118,7 @@ describe('links', () => {
   test('passes links and anchors that resolve', () => {
     const context = 'See xref:0002-a-decision.adoc#_decision[ADR 0002], <<_context>> and link:0002-a-decision.adoc[ADR 0002].';
     assert.deepEqual(rules(repo(linking(context))), []);
-    assert.deepEqual(rules(repo({ 'CONTEXT.md': '[ADR](adr/0001-a-decision.adoc#_status)\n' })), []);
+    assert.deepEqual(rules(repo({ 'GLOSSARY.md': '[ADR](adr/0001-a-decision.adoc#_status)\n' })), []);
   });
 
   test('fails a missing file, a missing anchor in another ADR and a missing own anchor', () => {
@@ -127,18 +127,18 @@ describe('links', () => {
     }
   });
 
-  test('fails a README.md or CONTEXT.md link into adr/ that does not resolve', () => {
-    assert.deepEqual(rules(repo({ 'CONTEXT.md': '[ADR](adr/0001-a-decision.adoc#nowhere)\n' })), ['links']);
+  test('fails a README.md or GLOSSARY.md link into adr/ that does not resolve', () => {
+    assert.deepEqual(rules(repo({ 'GLOSSARY.md': '[ADR](adr/0001-a-decision.adoc#nowhere)\n' })), ['links']);
   });
 
   test('checks a link whose text wraps onto the next line', () => {
     assert.deepEqual(rules(repo({ 'README.md': '- [ADR\n  0001](adr/0001-a-decision.adoc)\n' })), []);
-    assert.deepEqual(rules(repo({ 'CONTEXT.md': '[ADR\ndecision](adr/9999-gone.adoc)\n' })), ['links']);
+    assert.deepEqual(rules(repo({ 'GLOSSARY.md': '[ADR\ndecision](adr/9999-gone.adoc)\n' })), ['links']);
   });
 
   test('fails an anchor on a file the lint cannot read anchors from', () => {
-    assert.deepEqual(rules(repo({ ...linking('See link:../CONTEXT.md#a-term[the glossary].'), 'CONTEXT.md': '# Glossary\n' })), ['links']);
-    assert.deepEqual(rules(repo({ ...linking('See link:../CONTEXT.md[the glossary].'), 'CONTEXT.md': '# Glossary\n' })), []);
+    assert.deepEqual(rules(repo({ ...linking('See link:../GLOSSARY.md#a-term[the glossary].'), 'GLOSSARY.md': '# Glossary\n' })), ['links']);
+    assert.deepEqual(rules(repo({ ...linking('See link:../GLOSSARY.md[the glossary].'), 'GLOSSARY.md': '# Glossary\n' })), []);
   });
 });
 

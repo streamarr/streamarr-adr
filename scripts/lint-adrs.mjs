@@ -50,7 +50,7 @@ Rules:
   links      Relative link:, xref: and <<>> targets in an ADR resolve to a file,
              and an #anchor to an id in the rendered .adoc target. An #anchor on
              any other file fails. Links written as [text](adr/...) in README.md
-             and CONTEXT.md resolve the same way. The lint reads no other
+             and GLOSSARY.md resolve the same way. The lint reads no other
              Markdown link form and never fetches external URLs.
   render     Asciidoctor.js renders the ADR without a warning or an error.
   forbidden  include::, ifdef/ifndef/ifeval/endif, ++++ blocks, pass:[] and +++
@@ -259,7 +259,7 @@ const MARKDOWN_ADR_LINK = /\]\((adr\/[^)\s]+)\)/g;
 
 function checkMarkdown(root, adrPaths, report) {
   const catalog = new Map(adrPaths.map((path) => [path, 0]));
-  for (const name of ['README.md', 'CONTEXT.md']) {
+  for (const name of ['README.md', 'GLOSSARY.md']) {
     const file = join(root, name);
     if (!existsSync(file)) continue;
     const text = readFileSync(file, 'utf8');

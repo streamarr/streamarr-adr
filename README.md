@@ -9,7 +9,7 @@
 
 This repository is the canonical home for architecture decisions and diagrams shared across the Streamarr codebases.
 
-[CONTEXT.md](CONTEXT.md) defines shared domain terms.
+[GLOSSARY.md](GLOSSARY.md) defines shared domain terms.
 
 ## Decisions
 
@@ -172,4 +172,4 @@ None at present.
 
 ## Domain language
 
-[`CONTEXT.md`](CONTEXT.md) is the shared glossary for every Streamarr repository: server, transcode worker, web and Apple clients. Each repository's `CLAUDE.md` points here instead of keeping its own copy. Propose a new or sharpened term with a pull request to this repository, together with the ADR that settles it when one is needed.
+[`GLOSSARY.md`](GLOSSARY.md) is the shared glossary for every Streamarr repository: server, transcode worker, web and Apple clients. Each repository's `CLAUDE.md` points here instead of keeping its own copy. Propose a new or sharpened term with a pull request to this repository, together with the ADR that settles it when one is needed.
